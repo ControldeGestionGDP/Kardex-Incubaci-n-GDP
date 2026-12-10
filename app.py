@@ -1060,6 +1060,59 @@ button:focus-visible, input:focus-visible, [role="combobox"]:focus-visible {outl
 .touch-report td:first-child {z-index:1;}
 .touch-report th:first-child {z-index:3;}
 
+
+/* Mobile refinement: natural document flow, independent of Streamlit wrapper version. */
+@media (max-width: 900px) {
+  [data-testid="stMain"] [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .quick-action) {
+    gap:20px!important; align-items:flex-start!important;
+  }
+  [data-testid="stMain"] [data-testid="stColumn"]:has(.quick-action),
+  [data-testid="stMain"] [data-testid="stColumn"]:has(.quick-action) > [data-testid="stVerticalBlock"],
+  [data-testid="stMain"] [data-testid="stColumn"]:has(.quick-action) [data-testid="stVerticalBlockBorderWrapper"]:has(.quick-action),
+  [data-testid="stMain"] [data-testid="stColumn"]:has(.quick-action) [class*="st-key-home_card61_"],
+  [data-testid="stMain"] [data-testid="stColumn"]:has(.quick-action) [data-testid="stVerticalBlock"]:has(.quick-action) {
+    height:auto!important; min-height:0!important; max-height:none!important; flex-shrink:0!important;
+  }
+  [data-testid="stMain"] [data-testid="stColumn"]:has(.quick-action) [data-testid="stVerticalBlock"]:has(> :is([data-testid="stElementContainer"], .element-container) .quick-action) {
+    display:flex!important; flex-direction:column!important; justify-content:flex-start!important; gap:16px!important;
+  }
+  [data-testid="stMain"] [data-testid="stColumn"]:has(.quick-action) :is([data-testid="stElementContainer"], .element-container, [data-testid="stMarkdown"], [data-testid="stMarkdownContainer"]):has(.quick-action) {
+    height:auto!important; min-height:0!important; max-height:none!important; flex:0 0 auto!important; overflow:visible!important; margin:0!important;
+  }
+  [data-testid="stMain"] [data-testid="stColumn"]:has(.quick-action) :is([data-testid="stElementContainer"], .element-container):has(:is(.stButton,[data-testid="stButton"],[class*="st-key-home_action_"])),
+  [data-testid="stMain"] [data-testid="stColumn"]:has(.quick-action) :is([data-testid="stButton"], [class*="st-key-home_action_"]) {
+    margin-top:0!important; margin-bottom:0!important; height:auto!important; flex:0 0 auto!important; position:relative!important; inset:auto!important;
+  }
+  [data-testid="stMain"] .quick-action {
+    display:flex!important; height:auto!important; min-height:0!important; align-items:flex-start;
+    margin:0!important; padding:0 0 14px!important; gap:12px; box-sizing:border-box;
+  }
+  [data-testid="stMain"] .quick-action > div {flex:1 1 0; min-width:0;}
+  [data-testid="stMain"] .quick-action .qa-title {line-height:1.4;}
+  [data-testid="stMain"] .quick-action .qa-caption {line-height:1.55; margin-top:6px; overflow-wrap:break-word;}
+  [data-testid="stMain"] [class*="st-key-home_action_"] button {min-height:48px!important; padding:12px 14px!important; height:auto!important;}
+  [data-testid="stMain"] .home-actions-title {min-height:0; margin:12px 0 5px; gap:8px;}
+  [data-testid="stMain"] .section-line h2 {line-height:1.4;}
+  /* Other operational pages: avoid clipping long labels and touch controls. */
+  [data-testid="stMain"] [data-testid="stWidgetLabel"] {height:auto!important; min-height:0; white-space:normal;}
+  [data-testid="stMain"] [data-testid="stWidgetLabel"] p,
+  [data-testid="stMain"] [data-testid="stCaptionContainer"],
+  [data-testid="stMain"] [data-testid="stAlert"] p,
+  [data-testid="stMain"] [data-testid="stCheckbox"] label p {overflow-wrap:anywhere; white-space:normal; line-height:1.5;}
+  [data-testid="stMain"] [data-testid="stRadio"] [role="radiogroup"] label {max-width:100%; min-width:0;}
+  [data-testid="stMain"] [data-testid="stRadio"] [role="radiogroup"] label p {white-space:normal; overflow-wrap:anywhere;}
+  [data-testid="stMain"] [data-testid="stForm"] {min-width:0; max-width:100%;}
+  [data-testid="stMain"] [data-testid="stExpander"] summary {min-height:44px; white-space:normal;}
+  [data-testid="stMain"] [data-testid="stFileUploader"] {min-width:0; max-width:100%;}
+  [data-testid="stMain"] [data-testid="stFileUploaderDropzoneInstructions"] {max-width:100%; white-space:normal;}
+  [data-testid="stMain"] [data-baseweb="tab-list"], .touch-report { -webkit-overflow-scrolling:touch; }
+  .touch-report {width:100%; max-height:65vh; max-height:65dvh;}
+  [data-testid="stToast"] {max-width:calc(100vw - 32px)!important; white-space:normal; overflow-wrap:anywhere;}
+  [data-testid="stSidebar"] [data-testid="stSidebarUserContent"] {overflow-wrap:anywhere;}
+  .receipt-note,.report-total {overflow-wrap:anywhere; min-width:0;}
+  .institutional-footer {padding-bottom:max(12px,env(safe-area-inset-bottom,0px));}
+}
+
 </style>""", unsafe_allow_html=True)
 
 
