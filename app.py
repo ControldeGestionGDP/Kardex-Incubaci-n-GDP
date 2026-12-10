@@ -377,6 +377,44 @@ def batch_values(names, *, book=None, first_two=False):
     return [entry.get("values", []) for entry in value_ranges]
 
 
+def puc_inc_number(value):
+    """Identifica la numeración operativa de Pucacaca (1 a 24)."""
+    match = re.fullmatch(r"(?:(?:PUC(?:ACACA)?[\s_-]*)?(?:INC(?:UBADORA)?[\s_-]*)?)?(\d{1,2})", norm(source_id(value)))
+    n = int(match.group(1)) if match else 0
+    return n if 1 <= n <= 24 else None
+
+
+def puc_machine_number(machine):
+    if machine.get("id_planta") != "PUC":
+        return None
+    numbers = {n for n in (puc_inc_number(machine.get("id_maquina")),
+                           puc_inc_number(machine.get("nombre"))) if n is not None}
+    return next(iter(numbers)) if len(numbers) == 1 else None
+
+
+def puc_catalog_seed(machines):
+    """Alta única de máquinas faltantes, sin renombrar ni reactivar registros existentes."""
+    local = [m for m in machines if m.get("id_planta") == "PUC"]
+    mapped = [puc_machine_number(m) for m in local]
+    ids = {norm(m.get("id_maquina")) for m in machines}
+    missing = [n for n in range(1, 25) if n not in mapped]
+    # Si hay códigos locales ambiguos o colisiones entre plantas, no asumir identidad física.
+    if missing and (None in mapped or len(set(mapped)) != len(mapped) or
+                    any(f"PUC-INC-{n:02d}" in ids for n in missing)):
+        return [], True
+    rows = [fields("maquinas", {"id_maquina": f"PUC-INC-{n:02d}", "id_planta": "PUC",
+                                "nombre": f"INC-{n:02d}", "activo": "SI", "creado_en": stamp()})
+            for n in missing]
+    return rows, False
+
+
+def machine_matches(value, machine):
+    if norm(value) in (norm(machine.get("nombre")), norm(machine.get("id_maquina"))):
+        return True
+    n = puc_inc_number(value)
+    return n is not None and n == puc_machine_number(machine)
+
+
 @st.cache_resource(show_spinner=False)
 def setup():
     book = workbook()
@@ -398,6 +436,19 @@ def setup():
         seed["plantas"] = [fields("plantas", {"id_planta":p,"nombre":n,"activo":"SI"}) for p,n in PLANTAS.items()]
     if "almacenes" not in kinds:
         seed["almacenes"] = [fields("almacenes", {"id_almacen":f"ALM-{p}","id_planta":p,"nombre":"Almacén principal","activo":"SI","creado_en":stamp()}) for p in PLANTAS]
+    # Catálogo Pucacaca: se completa al iniciar, en la misma hoja IT5_Registro.
+    machines = []
+    for row in existing[1:]:
+        if row and row[0] == "maquinas":
+            if len(row) < 4:
+                raise RuntimeError("Registro inconsistente en IT5_Registro")
+            machine = json.loads(row[3])
+            if not isinstance(machine, dict) or txt(machine.get("id_maquina")) != txt(row[1]):
+                raise RuntimeError("Registro inconsistente en IT5_Registro")
+            machines.append(machine)
+    new_machines, review = puc_catalog_seed(machines)
+    if new_machines:
+        seed["maquinas"] = new_machines
     if seed:
         batch_write(seed, book=book, sheet_map=sheets)
     return sheets
@@ -1715,6 +1766,9 @@ def show_catalogs(data,scope):
                 result("Almacén agregado.")
             except Exception as exc: friendly_error(exc)
     with t2:
+        _, review_puc = puc_catalog_seed(data["maquinas"])
+        if review_puc:
+            st.warning("Pucacaca: hay códigos de incubadoras existentes que requieren revisión antes de completar la numeración 01–24. No se han duplicado ni modificado máquinas.")
         frame([{"Planta":PLANTAS.get(m["id_planta"],m["id_planta"]),"Código":m["id_maquina"],
            "Incubadora":m["nombre"],"Activo":m["activo"]} for m in data["maquinas"]],260)
         with st.form(confirm_key("add_machine")):
@@ -2198,7 +2252,7 @@ def execution_rows(data,plan_id,plant,wh,machine,actual,qty,doc,operator,include
     if wh not in {w['id_almacen'] for w in plant_warehouses(data,plant)}: raise ValueError('El almacén ya no está activo para esta planta.')
     mach=next((m for m in active_machines(data,plant) if m['id_maquina']==machine),None)
     if not mach: raise ValueError('Incubadora no configurada para la planta.')
-    if plan['incubadora'] and norm(plan['incubadora']) not in (norm(mach['nombre']),norm(machine)):
+    if plan['incubadora'] and not machine_matches(plan['incubadora'], mach):
         raise ValueError('La incubadora no coincide con la asignación de Planeamiento.')
     if any(m.get('id_plan')==plan_id and norm(m['documento'])==norm(doc) and m['fecha_movimiento']==actual.isoformat() for m in data['movimientos']):
         raise ValueError('Ya se registró este documento y fecha para la línea de programación.')
@@ -2293,7 +2347,7 @@ def show_planning(data,scope,mode=None):
     mapping={p['id_plan']:p for p in pending}
     pid=st.selectbox('Línea programada',list(mapping),format_func=lambda k:f'{mapping[k]["fecha_carga"]} · {PLANTAS[mapping[k]["planta"]]} · Lote {mapping[k]["lote"]} · {mapping[k]["fecha_postura"]} · {fmt(number(mapping[k]["cantidad"])-done[k])} HI · línea {mapping[k]["fila_excel"]}',key=context_key('plan5_line',scope,chosen,tuple(mapping)))
     p=mapping[pid]; plant=p['planta']; warehouses=plant_warehouses(data,plant); machines=active_machines(data,plant)
-    if p['incubadora']: machines=[m for m in machines if norm(p['incubadora']) in (norm(m['nombre']),norm(m['id_maquina']))]
+    if p['incubadora']: machines=[m for m in machines if machine_matches(p['incubadora'], m)]
     if not warehouses or not machines:
         st.warning('Falta configurar el almacén o la incubadora de esta planta. Si Planeamiento asignó una incubadora, su nombre o código debe coincidir.')
         st.button('Configurar incubadoras',on_click=set_admin,args=('Catálogos y reglas',),key='plan52_catalog')
