@@ -1138,6 +1138,26 @@ def loading_row(r,fecha,duplicate=False):
         f'<div class="sl-stock"><span class="sl-mobile-label">Disponible HI</span><b>{fmt(r["saldo"])}</b><small>{r["saldo"]/HI_CAJA:,.2f} cajas</small></div></div>')
 
 
+def loading_inventory_card16(r, fecha, duplicate=False):
+    """Read-only content in one independent HTML block, no native widget inside it."""
+    esc=lambda x:html.escape(txt(x))
+    days=storage_days(r.get('fecha_postura'),fecha)
+    level=storage_level(days)
+    tone={'Óptimo':'#094780','Aceptable':'#487da5','Intermedio':'#a75b0b','Crítico':'#b42332','Sin datos':'#667788'}[level]
+    age=number(r.get('edad_repro'))
+    extra=''
+    if duplicate or r.get('tipo_hi') not in ('OK',''):
+        details=' · '.join(x for x in (txt(r.get('tipo_hi')),display_date_short(r.get('fecha_ingreso')),txt(r.get('documento')),txt(r.get('id_partida'))[-8:] if duplicate else '') if x)
+        extra=f'<div class="sl16-extra">{esc(details)}</div>'
+    return (f'<div class="sl16-info-shell"><div class="sl16-info">'
+        f'<div class="sl16-lot"><span>Lote / Granja</span><b>{esc(r["lote"])}</b><small>{esc(r.get("granja") or "Sin identificar")}</small></div>'
+        f'<div><span>F. postura</span><b>{esc(display_date_short(r.get("fecha_postura")))}</b></div>'
+        f'<div><span>Edad repro.</span><b>{str(age)+" sem." if age>0 else "—"}</b></div>'
+        f'<div><span>Días alm.</span><b style="color:{tone}">{days if days is not None else "—"}</b><small style="color:{tone}">{level}</small></div>'
+        f'<div class="sl16-stock"><span>Disponible HI</span><b>{fmt(r["saldo"])}</b><small>{r["saldo"]/HI_CAJA:,.2f} cajas</small></div>'
+        f'</div>{extra}</div>')
+
+
 def loading_summary_markup(summary,plant_stock,valid):
     total=summary['total']; days=summary['days']; age=summary['age']
     avg=lambda n:f'{n:.1f}' if n is not None else '—'
@@ -1198,23 +1218,24 @@ def manual_load_lines(data, plant, wh, fecha, mid):
                         info.markdown(f'<div class="one-page-label"><b>{(page-1)*page_size+1}–{min(page*page_size,len(rows))} de {len(rows)}</b><small>Página {page} / {pages}</small></div>',unsafe_allow_html=True)
                         next_.button('›',key=context_key('one_next',page_key),disabled=page==pages,on_click=loading_set_page,args=(page_key,page+1),use_container_width=True,help='Página siguiente')
                 keyed_inventory='key' in inspect.signature(st.container).parameters
-                with st.container(**({'key':'loading_inventory_compact15'} if keyed_inventory else {})):
-                    if not mobile:
-                        st.markdown('<div class="sl15-list-head"><span>Lote / Granja</span><span>F. postura</span><span>Edad</span><span>Días alm.</span><span>Disponible HI</span><span>HI a agregar</span></div>',unsafe_allow_html=True)
+                with st.container(**({'key':'loading_inventory16'} if keyed_inventory else {})):
                     for r in rows[(page-1)*page_size:page*page_size]:
                         rid=r['id_partida']; chosen=rid in draft; cap=int(r['saldo'])
-                        row_key=context_key('loading_compact_row15',ctx,rid)
+                        row_key=context_key('loading_row16',ctx,rid)
                         with st.container(border=True,**({'key':row_key} if keyed_inventory else {})):
-                            info,qty_col,add_col,all_col=st.columns([5.3,1.65,1.05,.8],gap='small')
-                            with info:
-                                st.markdown(loading_row(r,fecha,duplicates[(txt(r['lote']),txt(r['fecha_postura'])[:10])]>1).replace('sl-row','sl-row sl-inventory-row15',1),unsafe_allow_html=True)
+                            # Separate native blocks. The data block always precedes the action row.
+                            st.markdown(loading_inventory_card16(r,fecha,duplicates[(txt(r['lote']),txt(r['fecha_postura'])[:10])]>1),unsafe_allow_html=True)
                             if chosen:
-                                qty_col.markdown(f'<div class="sl15-added"><b>{fmt(draft[rid])} HI</b><small>En preparación</small></div>',unsafe_allow_html=True)
-                                add_col.markdown('<div class="sl15-check">✓ Agregado</div>',unsafe_allow_html=True)
-                                all_col.button('Retirar',key=context_key('loading_list_remove15',ctx,rid),on_click=loading_remove,args=(ctx,rid),use_container_width=True,help='Retirar esta partida del borrador')
+                                selected_col,remove_col=st.columns([3,1],gap='small')
+                                selected_col.markdown(f'<div class="sl16-added">✓ <b>{fmt(draft[rid])} HI</b> en preparación</div>',unsafe_allow_html=True)
+                                remove_col.button('Retirar',key=context_key('loading_list_remove15',ctx,rid),on_click=loading_remove,args=(ctx,rid),use_container_width=True,help='Retirar esta partida del borrador')
                             else:
                                 entry=context_key('loading_pick_qty',ctx,rid,cap)
-                                qty=qty_col.number_input('HI a agregar',min_value=0,max_value=cap,value=0,step=1,key=entry,label_visibility='collapsed',help=f'Máximo disponible: {fmt(cap)} HI')
+                                cols_kw={'gap':'small'}
+                                if 'vertical_alignment' in inspect.signature(st.columns).parameters:
+                                    cols_kw['vertical_alignment']='bottom'
+                                qty_col,add_col,all_col=st.columns([2.4,1.2,.8],**cols_kw)
+                                qty=qty_col.number_input('HI a agregar',min_value=0,max_value=cap,value=0,step=1,key=entry,label_visibility='visible',help=f'Máximo disponible: {fmt(cap)} HI')
                                 add_col.button('Agregar',key=context_key('loading_add',ctx,rid),disabled=qty<=0,type='primary',
                                     on_click=loading_add_quantity,args=(ctx,rid,entry,cap),use_container_width=True)
                                 all_col.button('Todo',key=context_key('loading_add_all',ctx,rid),on_click=loading_fill,args=(entry,cap),use_container_width=True,help='Completar con todo el saldo disponible')
@@ -1869,41 +1890,41 @@ button:focus-visible, input:focus-visible, [role="combobox"]:focus-visible {outl
 [data-testid="stMain"] .st-key-one_load_tabs15{max-width:460px;}
 [data-testid="stMain"] .st-key-one_load_tabs15 [data-testid="stHorizontalBlock"]{flex-wrap:nowrap!important;gap:8px!important;}
 [data-testid="stMain"] .st-key-one_load_tabs15 [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]{flex:1 1 0!important;width:0!important;min-width:0!important;}
-[data-testid="stMain"] .st-key-loading_inventory_compact15{container-type:inline-size;min-width:0;}
-[data-testid="stMain"] :is(.st-key-loading_inventory_compact15[data-testid="stVerticalBlock"],.st-key-loading_inventory_compact15 [data-testid="stVerticalBlock"]){gap:6px!important;}
-.sl15-list-head{display:grid;grid-template-columns:1.25fr 1.12fr .65fr .95fr 1.12fr 3.5fr;gap:8px;font-size:.7rem;font-weight:650;color:var(--dp-muted);padding:2px 10px;}
-.sl-inventory-row15{padding:0;line-height:1.35;}.sl-inventory-row15:not(.sl-cart-row){grid-template-columns:minmax(0,1.25fr) minmax(0,1.12fr) minmax(0,.65fr) minmax(0,.95fr) minmax(0,1.12fr);}.sl-inventory-row15 .sl-lot{grid-column:auto!important;}.sl-inventory-row15 .sl-mobile-label{display:none;}.sl-inventory-row15 small{margin-top:2px;}.sl-inventory-row15 .sl-stock{text-align:right;}
-[data-testid="stMain"] [class*="st-key-loading_compact_row15_"]{min-width:0;border-radius:11px!important;border-color:var(--dp-line)!important;}
-[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"]:has(.sl-inventory-row15){border-radius:11px!important;border-color:var(--dp-line)!important;}
-[data-testid="stMain"] [class*="st-key-loading_compact_row15_"] [data-testid="stHorizontalBlock"]:has(.sl-inventory-row15){align-items:center!important;gap:8px!important;flex-wrap:nowrap!important;}
-[data-testid="stMain"] [class*="st-key-loading_compact_row15_"] [data-testid="stColumn"]{min-width:0!important;}
-[data-testid="stMain"] [class*="st-key-loading_compact_row15_"] [data-testid="stButton"] button{min-height:38px!important;font-size:.75rem;padding:5px 4px!important;line-height:1.2;white-space:normal;}
-[data-testid="stMain"] [class*="st-key-loading_compact_row15_"] [data-testid="stButton"] button p{font-size:.75rem;line-height:1.2;}
-[data-testid="stMain"] [class*="st-key-loading_compact_row15_"] [data-testid="stNumberInput"] input{min-width:0;font-size:.84rem;padding-inline:6px;}
-/* La entrada es de miles de huevos: escribir directamente es más rápido que pulsar +/−. Se mantienen ambos controles. */
-[data-testid="stMain"] [class*="st-key-loading_compact_row15_"] [data-testid="stNumberInput"] button{min-width:25px!important;padding:0!important;}
-.sl15-added{color:var(--dp-blue);font-size:.78rem;line-height:1.35;}.sl15-added small{display:block;font-size:.68rem;color:var(--dp-muted);}.sl15-check{font-size:.75rem;color:var(--dp-blue);font-weight:650;text-align:center;}
-/* En paneles estrechos, una línea de datos y una línea de acciones. No hay tres botones apilados. */
-@container(max-width:900px){
- .sl15-list-head{grid-template-columns:1.25fr 1.12fr .65fr .95fr 1.12fr;}.sl15-list-head span:last-child{display:none;}
- [data-testid="stMain"] [class*="st-key-loading_compact_row15_"] [data-testid="stHorizontalBlock"]:has(.sl-inventory-row15){display:grid!important;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr) minmax(0,.8fr);gap:6px 8px!important;}
- [data-testid="stMain"] [class*="st-key-loading_compact_row15_"] [data-testid="stHorizontalBlock"]:has(.sl-inventory-row15)>[data-testid="stColumn"]{width:100%!important;max-width:100%!important;min-width:0!important;}
- [data-testid="stMain"] [class*="st-key-loading_compact_row15_"] [data-testid="stHorizontalBlock"]:has(.sl-inventory-row15)>[data-testid="stColumn"]:first-child{grid-column:1/-1;}
- .sl-inventory-row15:not(.sl-cart-row){grid-template-columns:minmax(0,1.25fr) minmax(0,1.12fr) minmax(0,.65fr) minmax(0,.95fr) minmax(0,1.12fr);}
- .sl-inventory-row15 .sl-lot{grid-column:auto!important;}.sl-inventory-row15 .sl-mobile-label{display:none;}
-}
-@container(max-width:460px){
- .sl15-list-head{display:none;}.sl-inventory-row15:not(.sl-cart-row){grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 10px;}
- .sl-inventory-row15 .sl-lot{grid-column:1/-1!important;}.sl-inventory-row15 .sl-stock{text-align:left;}.sl-inventory-row15 .sl-mobile-label{display:block;}
- [data-testid="stMain"] [class*="st-key-loading_compact_row15_"] [data-testid="stHorizontalBlock"]:has(.sl-inventory-row15){grid-template-columns:minmax(0,1.6fr) minmax(0,1fr) minmax(0,.7fr);}
-}
-@media(max-width:900px){
- [data-testid="stMain"] [class*="st-key-loading_compact_row15_"] [data-testid="stButton"] button{min-height:44px!important;font-size:.8rem;}
- [data-testid="stMain"] [class*="st-key-loading_compact_row15_"] [data-testid="stNumberInput"] input{font-size:16px;}
-}
-@media(max-width:360px){
- [data-testid="stMain"] [class*="st-key-loading_compact_row15_"] [data-testid="stHorizontalBlock"]:has(.sl-inventory-row15){grid-template-columns:minmax(0,1fr) minmax(0,1fr);}
- [data-testid="stMain"] [class*="st-key-loading_compact_row15_"] [data-testid="stHorizontalBlock"]:has(.sl-inventory-row15)>[data-testid="stColumn"]:nth-child(2){grid-column:1/-1;}
+[data-testid="stMain"] [class*="st-key-loading_row16_"] [class*="st-key-loading_add_all_"] button{border:1px solid rgba(9,71,128,.25)!important;border-radius:9px;background:white!important;min-height:40px!important;text-decoration:none!important;color:var(--dp-blue)!important;}
+/* Rev.16: data and native controls have independent heights; no grid on Streamlit blocks. */
+.st-key-loading_inventory16{min-width:0;}
+[data-testid="stMain"] .st-key-loading_inventory16 [data-testid="stVerticalBlock"]{gap:8px!important;}
+[data-testid="stMain"] [class*="st-key-loading_row16_"]{min-width:0;max-width:100%;border-radius:11px!important;border-color:var(--dp-line)!important;}
+[data-testid="stMain"] [class*="st-key-loading_row16_"] [data-testid="stVerticalBlock"]{gap:6px!important;min-height:0;}
+/* Do not impose explicit heights or CSS grid on the native row or its widgets. */
+[data-testid="stMain"] [class*="st-key-loading_row16_"] :is([data-testid="stElementContainer"],.element-container,[data-testid="stMarkdown"],[data-testid="stMarkdownContainer"]):has(.sl16-info-shell){height:auto!important;min-height:0!important;max-height:none!important;flex:0 0 auto!important;overflow:visible!important;position:relative!important;margin:0!important;}
+.sl16-info-shell{container-type:inline-size;display:block;width:100%;box-sizing:border-box;min-width:0;padding:2px 0 8px;border-bottom:1px solid var(--dp-line);}
+.sl16-info{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1.05fr) minmax(0,.85fr) minmax(0,.85fr) minmax(0,1.1fr);gap:8px 10px;align-items:start;color:var(--dp-blue);font-size:.81rem;line-height:1.35;}
+.sl16-info>div{min-width:0;overflow-wrap:anywhere;}
+.sl16-info span{display:block;font-size:.67rem;line-height:1.3;color:var(--dp-muted);margin-bottom:4px;font-weight:550;}
+.sl16-info b{display:block;font-weight:680;line-height:1.35;}
+.sl16-info small{display:block;color:var(--dp-muted);font-size:.72rem;margin-top:3px;line-height:1.35;}
+.sl16-stock{text-align:right;font-variant-numeric:tabular-nums;}
+.sl16-extra{font-size:.65rem;color:var(--dp-muted);line-height:1.4;margin-top:5px;overflow-wrap:anywhere;}
+.sl16-added{font-size:.8rem;color:var(--dp-blue);line-height:1.4;background:var(--dp-soft);border-radius:8px;padding:9px;}
+/* Flex only for the separate actions row. At a narrow width, controls wrap in normal flow. */
+[data-testid="stMain"] [class*="st-key-loading_row16_"] [data-testid="stHorizontalBlock"]{display:flex!important;align-items:flex-end!important;flex-wrap:wrap!important;gap:8px!important;height:auto!important;min-height:0!important;}
+[data-testid="stMain"] [class*="st-key-loading_row16_"] [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]{width:auto!important;max-width:100%!important;min-width:0!important;height:auto!important;flex:1 1 70px!important;}
+[data-testid="stMain"] [class*="st-key-loading_row16_"] [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]:first-child{flex:2.4 1 135px!important;min-width:min(135px,100%)!important;}
+[data-testid="stMain"] [class*="st-key-loading_row16_"] [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]:last-child{flex:.8 1 52px!important;}
+[data-testid="stMain"] [class*="st-key-loading_row16_"] [data-testid="stNumberInput"] input{min-width:0;font-size:.85rem;}
+[data-testid="stMain"] [class*="st-key-loading_row16_"] [data-testid="stNumberInput"] [data-testid="stWidgetLabel"] p{font-size:.72rem;margin:0;line-height:1.3;}
+[data-testid="stMain"] [class*="st-key-loading_row16_"] [data-testid="stButton"] button{min-height:40px!important;padding:7px 6px!important;font-size:.78rem;white-space:normal;line-height:1.3;}
+[data-testid="stMain"] [class*="st-key-loading_row16_"] [data-testid="stButton"] button p{font-size:.78rem;line-height:1.3;}
+[data-testid="stMain"] [class*="st-key-loading_row16_"] [data-testid="stNumberInput"] button{min-width:26px!important;padding:0!important;}
+@container(max-width:480px){.sl16-info{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px 10px;}.sl16-lot{grid-column:span 2;}.sl16-stock{text-align:left;}}
+@container(max-width:240px){.sl16-info{grid-template-columns:repeat(2,minmax(0,1fr));}.sl16-lot{grid-column:1/-1;}.sl16-stock{text-align:left;}}
+@media(max-width:900px){[data-testid="stMain"] [class*="st-key-loading_row16_"] [data-testid="stButton"] button{min-height:44px!important;}[data-testid="stMain"] [class*="st-key-loading_row16_"] [data-testid="stNumberInput"] input{font-size:16px!important;}}
+@media(max-width:380px){
+ [data-testid="stMain"] [class*="st-key-loading_row16_"] [data-testid="stHorizontalBlock"]{gap:6px!important;}
+ [data-testid="stMain"] [class*="st-key-loading_row16_"] [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]{flex:1 1 66px!important;}
+ [data-testid="stMain"] [class*="st-key-loading_row16_"] [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]:first-child{flex:2 1 118px!important;min-width:min(118px,100%)!important;}
+ [data-testid="stMain"] [class*="st-key-loading_row16_"] [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]:last-child{flex:.8 1 46px!important;}
 }
 
 </style>""", unsafe_allow_html=True)
