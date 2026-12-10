@@ -1,4 +1,4 @@
-"""IncubaTrack Regional 6.0 | Don Pollo
+"""IncubaTrack Regional 6.1 | Don Pollo
 
 Streamlit + un Google Sheets para Tarapoto, Pucacaca y Loreto.
 No utiliza SQL. No sobrescribe hojas antiguas: crea cuatro hojas IT5_*.
@@ -887,6 +887,55 @@ button:focus-visible, input:focus-visible, [role="combobox"]:focus-visible {outl
 @media(max-width:900px){[data-testid="stMain"] .block-container,[data-testid="stMainBlockContainer"]{padding-top:5.75rem!important;}.region-row{gap:8px;}.kpi-tile{min-height:132px;padding:15px;}}
 @media(max-width:600px){.import-steps{gap:6px;padding:12px 9px;}.import-step{font-size:.75rem;gap:5px;}.import-step i{width:23px;height:23px;}.import-connector{min-width:6px;}.region-panel{padding:15px;}.activity-panel{padding:15px;}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important;}.kpi-tile:hover{transform:none;}}
+
+
+/* 6.1 — dashboard grid: a common spacing scale, aligned rows and equal-height cards. */
+.home-dashboard {--home-gap:20px; --home-pad:22px; container-type:inline-size; width:100%;}
+.home-grid {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:var(--home-gap);align-items:stretch;width:100%;}
+.home-grid > .kpi-tile {grid-column:span 2;display:flex;flex-direction:column;min-width:0;min-height:166px;height:100%;padding:var(--home-pad);border-radius:15px;border-top-width:1px;}
+.home-grid > .kpi-accent {border-top:1px solid var(--dp-line);}
+.home-grid > .kpi-accent::before {content:"";position:absolute;inset:0 0 auto;height:3px;background:var(--dp-orange);pointer-events:none;}
+.home-grid .kpi-top {min-height:40px;margin-bottom:12px;}
+.home-grid .kpi-value {line-height:1.12; margin:0 0 8px;}
+.home-grid .kpi-note {margin-top:auto;line-height:1.4;}
+.home-grid > .activity-panel,.home-grid > .region-panel {grid-column:span 3;height:100%;min-height:192px;min-width:0;padding:var(--home-pad);border-radius:15px;box-shadow:0 3px 12px rgba(9,71,128,.04);}
+.home-grid .activity-panel {display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:15px;flex-wrap:nowrap;}
+.home-grid .activity-head {display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:42px;}
+.home-grid .activity-head .activity-icon {width:38px;height:38px;}
+.home-grid .activity-title {flex:1;min-width:0;font-size:1rem;font-weight:680;line-height:1.35;color:var(--dp-blue);}
+.home-grid .activity-copy {min-width:0;flex:1;display:flex;flex-direction:column;justify-content:center;}
+.home-grid .activity-copy small {margin:0;line-height:1.45;}
+.home-grid .activity-value {flex:none;font-size:1.45rem;}
+.home-grid .activity-track {margin-top:12px;}
+.home-grid .region-panel {display:flex;flex-direction:column;}
+.home-grid .region-panel h3 {line-height:1.35;min-height:24px;}
+.home-grid .region-panel .region-caption {margin:4px 0 12px;}
+.home-grid .region-rows {display:flex;flex-direction:column;justify-content:space-between;flex:1;gap:12px;}
+.home-grid .region-row {margin:0;grid-template-columns:minmax(65px,1fr) minmax(24px,1.6fr) minmax(54px,auto);gap:10px;}
+.home-dashboard .kpi-tile:hover {transform:none;box-shadow:0 6px 18px rgba(9,71,128,.09);}
+.home-actions-title {margin:7px 0 0;min-height:28px;}
+.home-actions-title h2 {line-height:1.45;}
+/* Match the HTML grid to Streamlit's native, clickable action cards. */
+[data-testid="stMain"] .block-container,[data-testid="stMainBlockContainer"] {container-type:inline-size;}
+[data-testid="stMain"] [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .quick-action) {gap:20px!important;align-items:stretch!important;flex-wrap:wrap!important;}
+[data-testid="stMain"] [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .quick-action) > [data-testid="stColumn"] {flex:1 1 0!important;width:0!important;min-width:0!important;display:flex;flex-direction:column;}
+[data-testid="stMain"] [data-testid="stColumn"]:has(.quick-action) > [data-testid="stVerticalBlock"] {height:100%;gap:0;}
+[data-testid="stMain"] [data-testid="stColumn"]:has(.quick-action) [data-testid="stVerticalBlockBorderWrapper"]:has(.quick-action) {height:100%;border:1px solid var(--dp-line)!important;border-radius:15px!important;background:white!important;}
+[data-testid="stMain"] [data-testid="stColumn"]:has(.quick-action) [class*="st-key-home_card61_"] {height:100%;border-radius:15px!important;background:white!important;}
+[data-testid="stMain"] [data-testid="stColumn"]:has(.quick-action) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .quick-action) {height:100%;display:flex;flex-direction:column;gap:14px;}
+[data-testid="stMain"] [data-testid="stColumn"]:has(.quick-action) [data-testid="stElementContainer"]:has([class*="st-key-home_action_"]),[data-testid="stMain"] [data-testid="stColumn"]:has(.quick-action) [data-testid="stElementContainer"]:has(.stButton) {margin-top:auto;}
+[data-testid="stMain"] .quick-action {min-height:76px;margin:0;align-items:flex-start;}
+[data-testid="stMain"] .quick-action .qa-caption {line-height:1.45;}
+[data-testid="stMain"] [class*="st-key-home_action_"] button {min-height:44px;width:100%;}
+@container (max-width:650px) {
+ .home-grid {grid-template-columns:minmax(0,1fr);gap:14px;}
+ .home-grid > .kpi-tile,.home-grid > .activity-panel,.home-grid > .region-panel {grid-column:1;min-height:0;padding:18px;}
+ .home-grid .activity-panel,.home-grid .region-panel {min-height:150px;}
+}
+@container (max-width:650px){
+ [data-testid="stMain"] [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .quick-action) {gap:14px!important;}
+ [data-testid="stMain"] [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .quick-action) > [data-testid="stColumn"] {flex:1 1 100%!important;width:100%!important;}
+}
 
 </style>""", unsafe_allow_html=True)
 
@@ -2286,7 +2335,7 @@ def home_icon56(kind):
 
 
 def home_metric56(kind,label,value,note,style=''):
-    st.markdown(f'<div class="kpi-tile {style}"><div class="kpi-top"><span class="kpi-label">{html.escape(label)}</span><span class="kpi-symbol">{home_icon56(kind)}</span></div><div class="kpi-value">{html.escape(fmt(value))}</div><div class="kpi-note">{html.escape(note)}</div></div>',unsafe_allow_html=True)
+    return f'<div class="kpi-tile {style}"><div class="kpi-top"><span class="kpi-label">{html.escape(label)}</span><span class="kpi-symbol">{home_icon56(kind)}</span></div><div class="kpi-value">{html.escape(fmt(value))}</div><div class="kpi-note">{html.escape(note)}</div></div>'
 
 
 def home_summary60(data, scope, day):
@@ -2312,7 +2361,7 @@ def regional_panel60(regional, scope):
         width=100*abs(q)/largest if largest else 0
         rows.append(f'<div class="region-row"><span>{html.escape(PLANTAS[p])}</span><div class="region-track" aria-hidden="true"><span class="{"negative" if q<0 else ""}" style="width:{width:.2f}%"></span></div><strong>{html.escape(fmt(q))}</strong></div>')
     heading='Disponibilidad regional' if scope=='REG' else 'Disponibilidad de planta'
-    st.markdown(f'<section class="region-panel"><h3>{heading}</h3><div class="region-caption">Saldo HI a la fecha de consulta</div>{"".join(rows)}</section>',unsafe_allow_html=True)
+    return f'<section class="region-panel"><h3>{heading}</h3><div class="region-caption">Saldo HI a la fecha de consulta</div><div class="region-rows">{"".join(rows)}</div></section>'
 
 
 def home_report60(scope, day, mode, plants):
@@ -2332,36 +2381,37 @@ def show_home_simple(data,scope):
     summary=home_summary60(data,scope,day)
     inv,plans,moves=summary['inv'],summary['plans'],summary['moves']
     stock,planned,loaded,confirmed=(summary[k] for k in ('stock','planned','loaded','confirmed'))
-    a,b,c=st.columns(3,gap='medium')
-    with a: home_metric56('stock','Stock HI al corte',stock,f'{stock/HI_CAJA:,.2f} cajas equivalentes','kpi-main')
-    with b: home_metric56('plan','Programado del día',planned,f'{len(plans)} líneas programadas')
-    with c: home_metric56('confirm','Cargado del día',loaded,'Huevos con carga real registrada','kpi-accent')
+    cards=[
+        home_metric56('stock','Stock HI al corte',stock,f'{stock/HI_CAJA:,.2f} cajas equivalentes','kpi-main'),
+        home_metric56('plan','Programado del día',planned,f'{len(plans)} líneas programadas'),
+        home_metric56('confirm','Cargado del día',loaded,'Huevos con carga real registrada','kpi-accent'),
+    ]
+    if planned>0:
+        pct=100*confirmed/planned
+        detail=f'{fmt(confirmed)} de {fmt(planned)} HI confirmados al corte · {fmt(planned-confirmed)} pendientes.'
+        activity=f'<section class="activity-panel"><div class="activity-head"><span class="activity-icon">{home_icon56("activity")}</span><strong class="activity-title">Cumplimiento de programación</strong><div class="activity-value">{pct:.1f}%</div></div><div class="activity-copy"><small>{html.escape(detail)}</small><div class="activity-track" role="progressbar" aria-label="Cumplimiento de programación" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{pct:.1f}"><div style="width:{pct:.2f}%"></div></div></div></section>'
+    else:
+        title='Todo listo para comenzar' if not inv and not moves else 'Sin programación para esta fecha'
+        detail='Importa el stock y la programación, o selecciona una fecha con registros.' if not inv and not moves else 'Puedes importar un plan cuando lo recibas.'
+        activity=f'<section class="activity-panel"><div class="activity-head"><span class="activity-icon">{home_icon56("activity")}</span><strong class="activity-title">{title}</strong></div><div class="activity-copy"><small>{detail}</small></div></section>'
+    cards.extend([activity,regional_panel60(summary['regional'],scope)])
+    st.markdown('<div class="home-dashboard"><div class="home-grid">'+''.join(cards)+'</div></div>',unsafe_allow_html=True)
     if any(r['saldo']<0 for r in inv): st.error('Hay saldos negativos. Revisa Auditoría antes de registrar nuevas operaciones.')
     pending=pending_transfer_lines(data,day,scope)
     if pending: st.warning(f'{fmt(sum(r["pendiente"] for r in pending))} HI en tránsito, pendientes de recepción.')
-    left,right=st.columns([1.25,1],gap='medium')
-    with left:
-        if planned>0:
-            pct=100*confirmed/planned
-            detail=f'{fmt(confirmed)} de {fmt(planned)} HI confirmados al corte · {fmt(planned-confirmed)} pendientes.'
-            st.markdown(f'<div class="activity-panel"><span class="activity-icon">{home_icon56("activity")}</span><div class="activity-copy"><strong>Cumplimiento de programación</strong><small>{html.escape(detail)}</small><div class="activity-track" role="progressbar" aria-label="Cumplimiento de programación" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{pct:.1f}"><div style="width:{pct:.2f}%"></div></div></div><div class="activity-value">{pct:.1f}%</div></div>',unsafe_allow_html=True)
-        else:
-            title='Todo listo para comenzar' if not inv and not moves else 'Sin programación para esta fecha'
-            detail='Importa el stock y la programación, o selecciona una fecha con registros.' if not inv and not moves else 'Puedes importar un plan cuando lo recibas.'
-            st.markdown(f'<div class="activity-panel"><span class="activity-icon">{home_icon56("activity")}</span><div class="activity-copy"><strong>{title}</strong><small>{detail}</small></div></div>',unsafe_allow_html=True)
-    with right: regional_panel60(summary['regional'],scope)
-    st.markdown('<div class="section-line"><h2>Operación diaria</h2><span>Accesos directos</span></div>',unsafe_allow_html=True)
-    a,b,c=st.columns(3,gap='medium')
+    st.markdown('<div class="section-line home-actions-title"><h2>Operación diaria</h2><span>Accesos directos</span></div>',unsafe_allow_html=True)
+    a,b,c=st.columns(3,gap='small')
+    supports_key='key' in inspect.signature(st.container).parameters
     with a:
-        with st.container(border=True):
+        with st.container(border=True,**({'key':'home_card61_stock'} if supports_key else {})):
             quick_action('stock','Stock HI','Importa o actualiza tus existencias.')
             st.button('Importar stock',type='primary',key='home_action_stock',use_container_width=True,on_click=go_page,args=('Stock HI','Importar Excel'))
     with b:
-        with st.container(border=True):
+        with st.container(border=True,**({'key':'home_card61_plan'} if supports_key else {})):
             quick_action('plan','Programación','Carga el plan de Planeamiento.')
             st.button('Importar programación',key='home_action_plan',use_container_width=True,on_click=go_page,args=('Cargas','Importar Excel'))
     with c:
-        with st.container(border=True):
+        with st.container(border=True,**({'key':'home_card61_confirm'} if supports_key else {})):
             quick_action('confirm','Carga real','Registra la ejecución en incubadora.')
             st.button('Confirmar carga',key='home_action_confirm',use_container_width=True,on_click=go_page,args=('Cargas','Confirmar carga'))
     if plans or loaded:
@@ -2454,7 +2504,7 @@ def main():
             st.caption('Evita operaciones simultáneas sobre las mismas partidas.')
             for label in ['Movimientos de inventario','Carga manual','Catálogos y reglas','Auditoría','Trazabilidad','Migrar versión 4']:
                 st.button(label,key='admin_'+label,use_container_width=True,on_click=set_admin,args=(label,))
-        st.caption('IncubaTrack · 6.0')
+        st.caption('IncubaTrack · 6.1')
     try:
         with st.spinner('Consultando datos de Incubación…'):
             setup()
