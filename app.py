@@ -1813,7 +1813,11 @@ button:focus-visible, input:focus-visible, [role="combobox"]:focus-visible {outl
 .inc-track{height:8px;background:var(--dp-soft);border-radius:8px;overflow:hidden;}.inc-track i{display:block;background:var(--dp-orange);height:100%;border-radius:8px;}
 .inc-machine-tile{display:flex;flex-direction:column;align-items:center;gap:8px;min-width:0;text-align:center;color:var(--dp-blue);padding:5px 0 0;position:relative;}
 .inc-machine-tile svg{display:block;width:66px;height:78px;flex:none;}.inc-machine-tile b{font-size:.82rem;line-height:1.4;overflow-wrap:anywhere;}.inc-machine-tile small{display:flex;align-items:center;justify-content:center;gap:5px;flex-wrap:wrap;font-size:.71rem;line-height:1.35;min-height:2em;}.inc-machine-tile small i{width:7px;height:7px;border-radius:50%;background:currentColor;flex:none;}
-.inc-machine-tile.inc-selected::before{content:'Seleccionada';position:absolute;top:-6px;right:-4px;background:#094780;color:#fff;font-size:.62rem;font-weight:700;letter-spacing:.02em;padding:4px 8px;border-radius:999px;box-shadow:0 6px 16px rgba(9,71,128,.18);}
+.inc-selection-line{display:flex;align-items:center;justify-content:center;min-height:24px;width:100%;min-width:0;box-sizing:border-box;}
+.inc-selection-label{display:inline-flex;align-items:center;justify-content:center;gap:4px;max-width:100%;box-sizing:border-box;background:#094780;color:white;font-size:.7rem;font-weight:700;line-height:1.35;padding:4px 7px;border-radius:7px;overflow-wrap:anywhere;}
+[data-testid="stMain"] .inc-machine-tile.inc-selected{background:#e5effa!important;border-radius:9px;padding:5px 4px 4px;box-sizing:border-box;}
+.inc-machine-tile:not(.inc-selected){padding:5px 4px 4px;box-sizing:border-box;}
+
 .inc-free{color:var(--dp-blue);}.inc-busy{color:#a75b0b;}.inc-machine-tile b{color:var(--dp-blue);}
 .inc-machine-tile.inc-selected b{font-weight:760;}.inc-machine-tile.inc-selected svg{filter:drop-shadow(0 4px 8px rgba(9,71,128,.10));}
 [data-testid="stMain"] [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .inc-machine-tile){gap:12px!important;align-items:stretch!important;flex-wrap:wrap!important;}
@@ -1821,8 +1825,15 @@ button:focus-visible, input:focus-visible, [role="combobox"]:focus-visible {outl
 [data-testid="stMain"] [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .inc-machine-tile)>[data-testid="stColumn"]:not(:has(.inc-machine-tile)){display:none!important;}
 [data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"]:has(.inc-machine-tile){height:100%;border-radius:13px;border-color:var(--dp-line);box-shadow:0 2px 9px rgba(9,71,128,.035);transition:border-color .18s ease, box-shadow .18s ease, background .18s ease, transform .18s ease;}
 [data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"]:has(.inc-machine-tile.inc-busy){background:#fff8f2;border-color:#ed701b45;}
-[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"]:has(.inc-machine-tile.inc-selected){background:linear-gradient(180deg,#f8fbff 0%,#eef5fd 100%);border-color:#094780!important;box-shadow:0 10px 24px rgba(9,71,128,.10), inset 0 0 0 1px #094780;transform:translateY(-1px);}
-[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"]:has(.inc-machine-tile.inc-selected) button{background:#eaf3ff!important;color:#094780!important;border-color:#bcd3ee!important;opacity:1!important;font-weight:700!important;}
+/* Keyed native containers (current Streamlit) and legacy bordered wrappers. */
+[data-testid="stMain"] [class*="st-key-inc_card_selected_"],
+[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"]:has(.inc-machine-tile.inc-selected){background:#e5effa!important;border:2px solid #094780!important;border-radius:13px!important;box-shadow:0 3px 12px rgba(9,71,128,.10)!important;box-sizing:border-box;}
+[data-testid="stMain"] [class*="st-key-inc_card_selected_"] button,
+[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"]:has(.inc-machine-tile.inc-selected) button{background:#094780!important;color:white!important;border-color:#094780!important;font-weight:700!important;}
+[data-testid="stMain"] [class*="st-key-inc_card_selected_"] button p,
+[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"]:has(.inc-machine-tile.inc-selected) button p{color:white!important;}
+[data-testid="stMain"] [class*="st-key-inc_card_busy_"]{background:#fff8f2!important;border-radius:13px!important;}
+
 [data-testid="stMain"] [class*="st-key-inc_tile_"] button{min-height:44px;font-size:.72rem;padding:6px;white-space:normal;}
 .inc-detail{display:flex;align-items:center;gap:16px;color:var(--dp-blue);}.inc-detail-icon{width:62px;flex:none;}.inc-detail-icon svg{width:100%;display:block;}.inc-detail small{color:var(--dp-muted);font-size:.69rem;letter-spacing:.04em;}.inc-detail h3{padding:3px 0!important;margin:0!important;font-size:1.24rem!important;}.inc-detail b{font-size:.84rem;}
 .inc-detail-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;}.inc-detail-grid>div{border:1px solid var(--dp-line);border-radius:10px;padding:12px;min-width:0;}.inc-detail-grid small{display:block;font-size:.73rem;color:var(--dp-muted);margin-bottom:4px;}.inc-detail-grid strong{font-size:1rem;color:var(--dp-blue);overflow-wrap:anywhere;}
@@ -3404,7 +3415,7 @@ def go_page(page, sub=None):
         set_admin('Movimientos de inventario'); return
     st.session_state['main_nav53']=page
     if page=='Importar': st.session_state['import_kind53']='Stock HI'
-    if page=='Confirmar': st.session_state['smart_load_view']=sub or 'Confirmar programación'
+    if page=='Confirmar': st.session_state['smart_load_view']=sub or 'Incubadoras'
     if page=='Consultar' and sub: st.session_state['consult_kind53']=sub
 
 
@@ -3491,12 +3502,17 @@ def incubation_open_load(plant, mid):
     if st.session_state.get('global_plant','REG') not in ('REG',plant):
         st.session_state['global_plant']=plant
     st.session_state['pl_load']=plant
+    st.session_state['inc_cycle_plant']=plant
+    st.session_state['inc_return_plant12']=plant
     st.session_state['inc_open_load']=(plant,mid)
     go_page('Confirmar','Carga manual')
 
 
 def show_machine_availability(data, scope):
     header('Incubadoras','Identifica las máquinas disponibles y gestiona la liberación de sus ciclos.')
+    return_plant=st.session_state.pop('inc_return_plant12',None)
+    if scope=='REG' and return_plant in PLANTAS:
+        st.session_state['inc_cycle_plant']=return_plant
     plant=scope if scope!='REG' else st.selectbox('Planta operativa',list(PLANTAS),format_func=lambda p:PLANTAS[p],key='inc_cycle_plant')
     machines=sorted(active_machines(data,plant),key=lambda m:m['id_maquina'])
     states=machine_states(data)
@@ -3535,8 +3551,13 @@ def show_machine_availability(data, scope):
         for col,m in zip(row,visible[offset:offset+6]):
             mid=m['id_maquina']; is_busy=states[mid]['status']=='Ocupada'
             with col:
-                with st.container(border=True):
-                    st.markdown(f'<div class="inc-machine-tile {"inc-busy" if is_busy else "inc-free"} {"inc-selected" if mid==selected else ""}">{incubation_icon(is_busy)}<b>{html.escape(mid)}</b><small><i></i>{"En incubación" if is_busy else "Disponible"}</small></div>',unsafe_allow_html=True)
+                selected_now=mid==selected
+                card_kind='selected' if selected_now else 'busy' if is_busy else 'free'
+                card_key=context_key('inc_card_'+card_kind,plant,mid)
+                card_kwargs={'key':card_key} if 'key' in inspect.signature(st.container).parameters else {}
+                with st.container(border=True,**card_kwargs):
+                    selection='<span class="inc-selection-label">✓ Seleccionada</span>' if selected_now else ''
+                    st.markdown(f'<div class="inc-machine-tile {"inc-busy" if is_busy else "inc-free"} {"inc-selected" if selected_now else ""}"><div class="inc-selection-line">{selection}</div>{incubation_icon(is_busy)}<b>{html.escape(mid)}</b><small><i></i>{"En incubación" if is_busy else "Disponible"}</small></div>',unsafe_allow_html=True)
                     st.button('Ver ciclo' if is_busy else 'Cargar',key=context_key('inc_tile',plant,mid),use_container_width=True,on_click=incubation_action,args=(plant,mid,is_busy),help=('Consultar ciclo de ' if is_busy else 'Preparar carga en ')+mid)
     with st.expander('Historial de ciclos'):
         ids=[m['id_maquina'] for m in machines]
@@ -3594,12 +3615,25 @@ def show_incubation_detail(data,plant,mid,state):
 
 
 
+def sync_load_tab():
+    st.session_state['smart_load_view']=st.session_state['smart_load_tab12']
+
+
 def show_confirm53(data,scope):
-    header('Cargas de incubación','Importa el plan, confirma la ejecución o registra una carga fuera de programación.')
-    st.session_state.setdefault('smart_load_view','Confirmar programación')
-    view=st.radio('Operación de carga',['Importar Excel','Confirmar programación','Carga manual','Incubadoras'],horizontal=True,key='smart_load_view',label_visibility='collapsed')
+    view=st.session_state.setdefault('smart_load_view','Incubadoras')
+    if view=='Carga manual':
+        # Pantalla interna; la ruta normal nace en una máquina disponible.
+        st.button('← Volver a incubadoras',key='loading_back_inc12',on_click=go_page,args=('Confirmar','Incubadoras'))
+        show_loads(data,scope)
+        return
+    header('Cargas de incubación','Importa el plan, confirma la ejecución o carga una incubadora disponible.')
+    tabs=['Importar Excel','Confirmar programación','Incubadoras']
+    if view not in tabs: view='Incubadoras'
+    st.session_state['smart_load_view']=view
+    if st.session_state.get('smart_load_tab12')!=view:
+        st.session_state['smart_load_tab12']=view
+    view=st.radio('Operación de carga',tabs,horizontal=True,key='smart_load_tab12',on_change=sync_load_tab,label_visibility='collapsed')
     if view=='Importar Excel': show_planning(data,scope,'Importar programación')
-    elif view=='Carga manual': show_loads(data,scope)
     elif view=='Incubadoras': show_machine_availability(data,scope)
     else: show_planning(data,scope,'Seguimiento y carga real')
 
@@ -3768,7 +3802,7 @@ def show_home_simple(data,scope):
             busy=sum(states[m['id_maquina']]['status']=='Ocupada' for m in active)
             note=f'Hoy: {len(active)-busy} libres · {busy} en incubación' if active else 'Sin incubadoras configuradas'
             quick_action('plan','Cargas de incubación','Desde Excel o registro manual.',note=note)
-            st.button('Registrar carga',key='home_action_confirm',use_container_width=True,on_click=go_page,args=('Confirmar','Importar Excel'))
+            st.button('Registrar carga',key='home_action_confirm',use_container_width=True,on_click=go_page,args=('Confirmar','Incubadoras'))
     with c:
         with st.container(border=True,**({'key':'home_card61_moves'} if supports_key else {})):
             quick_action('moves','Movimientos de inventario','Registra ingresos, transferencias, bajas y ajustes.')
@@ -3899,7 +3933,7 @@ GUIDE_STEPS = (
      "Elige Fecha programada y Línea programada. Selecciona Incubadora real y Fecha real de carga; verifica Stock compatible y HI realmente cargados.",
      "Solo si la carga ocurrió, escribe el documento y confirma. Confirmar carga y descontar HI registra la salida real; puedes hacerlo parcialmente si corresponde."),
     ("Carga manual", "Carga manual", None,
-     "Selecciona planta, almacén, incubadora, fecha y orden. Ingresa los HI o pulsa Usar todo y después Agregar. En Carga en preparación ajusta o retira partidas. Revisa y confirma. La máquina queda ocupada; desde Incubadoras puedes liberarla cuando termine el ciclo físico.",
+     "En Incubadoras, pulsa Cargar en una máquina disponible. Revisa la planta, almacén, fecha y orden. Ingresa los HI o pulsa Usar todo y después Agregar. En Carga en preparación ajusta o retira partidas. Revisa y confirma. La máquina queda ocupada; desde Incubadoras puedes liberarla cuando termine el ciclo físico.",
      "Utiliza esta opción únicamente para cargas fuera de programación. No repitas una carga ya confirmada desde el Excel."),
     ("Movimientos de inventario", "Movimientos de inventario", None,
      "En Operación, elige Ingreso, Transferencia, Baja / ajuste o Conteo físico. Kardex permite consultar los registros. Cada movimiento conserva su documento y responsable.",
@@ -4089,7 +4123,9 @@ def guide_go(index):
     st.session_state["live_guide_step"]=index
     _,page,sub,_,_=GUIDE_STEPS[index]
     if page=="Carga manual":
-        go_page("Confirmar","Carga manual")
+        go_page("Confirmar","Incubadoras")
+    elif page=="Confirmar":
+        go_page("Confirmar","Confirmar programación")
     elif page in ("Movimientos de inventario","Catálogos y reglas","Auditoría","Trazabilidad"):
         set_admin(page)
     else:
@@ -4100,7 +4136,7 @@ def guide_go(index):
 
 def guide_on_target(page,sub):
     admin=st.session_state.get("admin_view","")
-    if page=="Carga manual": return admin==page or (not admin and st.session_state.get('main_nav53')=='Confirmar' and st.session_state.get('smart_load_view')=='Carga manual')
+    if page=="Carga manual": return admin==page or (not admin and st.session_state.get('main_nav53')=='Confirmar' and st.session_state.get('smart_load_view') in ('Incubadoras','Carga manual'))
     if page=="Importar" and sub=="Programación": return not admin and st.session_state.get('main_nav53')=='Confirmar' and st.session_state.get('smart_load_view')=='Importar Excel'
     if page=="Confirmar": return not admin and st.session_state.get('main_nav53')=='Confirmar' and st.session_state.get('smart_load_view','Confirmar programación')=='Confirmar programación'
     if page in ("Movimientos de inventario","Catálogos y reglas","Auditoría","Trazabilidad"):
@@ -4125,7 +4161,7 @@ GUIDE_TARGETS=(
     ("stock5_file_","practice_sample_stock","stock5_cut_","stock5_ok_","stock5_save"),
     ("plan5_file_","practice_sample_plan","plan5_days_","plan5_sure_","plan5_save"),
     ("smart_confirm_mode_","smart_bulk_selection_","smart_bulk_save","plan53_day_","plan5_line_","plan5_machine_","plan5_qty_","plan5_real_doc_","plan5_real_sure_","plan5_real_save_"),
-    ("load_date","load_doc","loading_add_","loading_qty_","loading_all_","load_ok_","loading_save"),
+    ("inc_tile_","load_date","load_doc","loading_add_","loading_qty_","loading_all_","load_ok_","loading_save"),
     ("moves_view51",),
     ("stock51_day","stock51_search"),
     ("final_mode","final_date_","final_plant"),
@@ -4139,7 +4175,7 @@ GUIDE_ACTIONS=(
     "Pulsa Usar Excel de ejemplo, comprueba el corte y registra el saldo de 10,800 HI.",
     "Pulsa Usar Excel de ejemplo y guarda la programación de 5,400 HI.",
     "Puedes confirmar una línea o varias. Elige la incubadora, escribe DEMO-001, marca la confirmación y registra la carga.",
-    "Elige una máquina y una partida; ensaya una carga fuera de programación si lo deseas.",
+    "En Incubadoras, pulsa Cargar en una máquina disponible. Elige una partida y ensaya una carga fuera de programación.",
     "Selecciona Ingreso, Transferencia, Baja / ajuste o Conteo físico para conocer el formulario.",
     "Prueba buscar el lote 238. Observa sus días de almacenamiento y el estado Crítico.",
     "Selecciona Real, elige la fecha y revisa las seis columnas del reporte.",
