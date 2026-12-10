@@ -1946,6 +1946,46 @@ button:focus-visible, input:focus-visible, [role="combobox"]:focus-visible {outl
  [data-testid="stMain"] [class*="st-key-loading_row16_"] [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]:last-child{flex:.8 1 46px!important;}
 }
 
+
+/* Rev.18 — sistema de diseño compartido: navegación, botones y estados.
+   No aplica alturas ni posicionamiento a tarjetas, filas de carga o formularios. */
+.ui-nav-label{font-size:.85rem;font-weight:600;color:var(--dp-blue);line-height:1.4;margin:0 0 4px;}
+[data-testid="stMain"] [class*="st-key-ui_nav_"]:is([data-testid="stVerticalBlock"], [data-testid="stVerticalBlockBorderWrapper"]){min-width:0;}
+[data-testid="stMain"] [class*="st-key-ui_nav_2_"]:is([data-testid="stVerticalBlock"], [data-testid="stVerticalBlockBorderWrapper"]){max-width:460px;}
+[data-testid="stMain"] [class*="st-key-ui_nav_3_"]:is([data-testid="stVerticalBlock"], [data-testid="stVerticalBlockBorderWrapper"]){max-width:690px;}
+[data-testid="stMain"] [class*="st-key-ui_nav_4_"]:is([data-testid="stVerticalBlock"], [data-testid="stVerticalBlockBorderWrapper"]){max-width:920px;}
+[data-testid="stMain"] [class*="st-key-ui_nav_"] [data-testid="stHorizontalBlock"]{display:flex!important;flex-wrap:wrap!important;gap:8px!important;align-items:stretch!important;min-width:0;}
+[data-testid="stMain"] [class*="st-key-ui_nav_"] [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]{flex:1 1 108px!important;min-width:min(108px,100%)!important;max-width:100%!important;width:auto!important;}
+[data-testid="stMain"] [class*="st-key-ui_nav_"] [data-testid="stColumn"]>[data-testid="stVerticalBlock"]{height:100%;gap:0;}
+[data-testid="stMain"] [class*="st-key-ui_nav_"] [data-testid="stButton"] button{min-height:44px;width:100%;border-radius:9px;font-size:.85rem;line-height:1.35;white-space:normal;overflow-wrap:anywhere;padding:8px 12px;}
+[data-testid="stMain"] [class*="st-key-ui_nav_"] button p{font-size:inherit;line-height:inherit;white-space:normal;overflow-wrap:anywhere;color:inherit;}
+/* Botones de acción, formularios y diálogos (incluye los identificadores FormSubmit). */
+:is([data-testid="stMain"],[data-testid="stDialog"]) button:is([kind="primary"],[data-testid="stBaseButton-primary"],[kind="primaryFormSubmit"],[data-testid="stBaseButton-primaryFormSubmit"]):not(:disabled){background:var(--dp-blue)!important;color:#fff!important;border:1px solid var(--dp-blue)!important;box-shadow:0 3px 9px rgba(9,71,128,.12);}
+:is([data-testid="stMain"],[data-testid="stDialog"]) button:is([kind="primary"],[data-testid="stBaseButton-primary"],[kind="primaryFormSubmit"],[data-testid="stBaseButton-primaryFormSubmit"]):not(:disabled) :is(p,span){color:inherit!important;}
+:is([data-testid="stMain"],[data-testid="stDialog"]) button:is([kind="secondary"],[data-testid="stBaseButton-secondary"],[kind="secondaryFormSubmit"],[data-testid="stBaseButton-secondaryFormSubmit"]):not(:disabled){background:#fff;color:var(--dp-blue);border:1px solid rgba(9,71,128,.25);}
+:is([data-testid="stMain"],[data-testid="stDialog"]) button:is([kind="secondary"],[data-testid="stBaseButton-secondary"],[kind="secondaryFormSubmit"],[data-testid="stBaseButton-secondaryFormSubmit"]):hover:not(:disabled){background:var(--dp-soft);border-color:var(--dp-blue);}
+:is([data-testid="stMain"],[data-testid="stDialog"]) :is(.stButton,.stFormSubmitButton,.stDownloadButton,[data-testid="stButton"],[data-testid="stFormSubmitButton"],[data-testid="stDownloadButton"]) button:disabled{background:#f6f6f6!important;border:1px solid var(--dp-line)!important;color:#667f97!important;box-shadow:none!important;opacity:1!important;cursor:not-allowed;}
+/* Las pestañas nativas conservan su comportamiento y formularios; comparten el mismo aspecto. */
+[data-testid="stMain"] [data-baseweb="tab-list"]{display:flex!important;gap:8px!important;flex-wrap:wrap!important;align-items:stretch;max-width:100%;overflow:visible!important;padding:2px 1px 8px;}
+[data-testid="stMain"] [data-baseweb="tab-list"] button[role="tab"]{flex:1 1 108px;max-width:223px;min-width:min(108px,100%);height:auto;min-height:44px;border:1px solid rgba(9,71,128,.25)!important;border-radius:9px!important;background:#fff!important;color:var(--dp-blue)!important;justify-content:center;white-space:normal;text-align:center;padding:8px 12px;font-size:.85rem;font-weight:620;line-height:1.35;}
+[data-testid="stMain"] [data-baseweb="tab-list"] button[role="tab"][aria-selected="true"]{background:var(--dp-blue)!important;border-color:var(--dp-blue)!important;color:#fff!important;box-shadow:0 3px 9px rgba(9,71,128,.12);}
+[data-testid="stMain"] [data-baseweb="tab-list"] button[role="tab"] :is(p,span){color:inherit!important;font-size:inherit;white-space:normal;line-height:inherit;}
+[data-testid="stMain"] [data-baseweb="tab-list"] button[role="tab"]:hover:not([aria-selected="true"]){background:var(--dp-soft)!important;border-color:var(--dp-blue)!important;}
+[data-testid="stMain"] :is([data-baseweb="tab-highlight"],[data-baseweb="tab-border"]){display:none!important;}
+[data-testid="stMain"] [class*="st-key-home_action_confirm"] button:not(:disabled){border-color:rgba(9,71,128,.25);}
+[data-testid="stCheckbox"] label:has(input:checked)>div:first-child{background-color:var(--dp-blue)!important;border-color:var(--dp-blue)!important;}
+@media(max-width:900px){[data-testid="stMain"] [class*="st-key-ui_nav_"] [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]{flex:1 1 108px!important;width:auto!important;min-width:min(108px,100%)!important;max-width:100%!important;}
+[data-testid="stMain"] [class*="st-key-ui_nav_"] [data-testid="stButton"] button,[data-testid="stMain"] [data-baseweb="tab-list"] button[role="tab"]{min-height:46px;padding:8px 10px;}}
+
+
+/* Cuatro opciones: 2 x 2 en espacios estrechos, sin una opción huérfana. */
+[data-testid="stMain"] [class*="st-key-ui_nav_"]:is([data-testid="stVerticalBlock"],[data-testid="stVerticalBlockBorderWrapper"]){container-type:inline-size;}
+@container(max-width:460px){
+ [data-testid="stMain"] [class*="st-key-ui_nav_4_"] [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]{flex:1 1 calc((100% - 8px)/2)!important;min-width:0!important;max-width:calc((100% - 8px)/2)!important;}
+ [data-testid="stMain"] [class*="st-key-ui_nav_3_"] [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]{flex:1 1 0!important;min-width:0!important;max-width:100%!important;}
+ [data-testid="stMain"] [class*="st-key-ui_nav_3_"] [data-testid="stButton"] button{min-height:52px;padding:6px;}
+}
+
 </style>""", unsafe_allow_html=True)
 
 
@@ -3191,7 +3231,7 @@ def show_bulk_load(data,scope,pending,day,done,sub):
 
 def show_planning(data,scope,mode=None):
     if mode is None:
-        mode=st.radio('Proceso',['Importar programación','Seguimiento y carga real'],horizontal=True,key='plan5_mode')
+        mode=ui_choice('Proceso',['Importar programación','Seguimiento y carga real'],key='plan5_mode')
     if mode=='Importar programación':
         steps=st.empty(); import_steps60(steps,1)
         file_intro60('Programación de carga','Excel de Planeamiento · hoja TD · XLSX o XLSM')
@@ -3270,7 +3310,7 @@ def show_planning(data,scope,mode=None):
         st.success('Todas las líneas de esta fecha están confirmadas.')
         st.button('Consultar reporte de carga',type='primary',on_click=go_page,args=('Cargas','Vista final'),key='done53_report')
         return
-    method=st.radio('Modo de confirmación',['Varias líneas','Una línea'],horizontal=True,index=1 if practice_active() else 0,key=context_key('smart_confirm_mode',scope,day))
+    method=ui_choice('Modo de confirmación',['Varias líneas','Una línea'],index=1 if practice_active() else 0,key=context_key('smart_confirm_mode',scope,day))
     if method=='Varias líneas':
         show_bulk_load(data,scope,pending,day,done,sub)
         return
@@ -3450,7 +3490,7 @@ def show_final_load(data,scope):
     a,b,c=st.columns([1,1,1.1])
     plant=scope if scope!='REG' else a.selectbox('Planta del reporte',['PUC','TAR','LOR'],format_func=lambda p:PLANTAS[p],key='final_plant')
     if scope!='REG': a.markdown('**Planta**'); a.write(PLANTAS[plant])
-    mode=b.radio('Tipo de carga',['Programado','Real'],horizontal=True,key='final_mode')
+    mode=ui_choice('Tipo de carga',['Programado','Real'],key='final_mode',parent=b)
     dates=sorted({p['fecha_carga'] for p in latest_plans(data,plant)} if mode=='Programado' else {txt(m['fecha_movimiento'])[:10] for m in effective_loads(data) if m['planta']==plant})
     dates=[d for d in dates if parse_date(d)]
     if not dates:
@@ -3543,12 +3583,43 @@ def open_real_report53(plant,day):
     st.session_state['report_date53']=day
 
 
+def set_ui_choice(key, value):
+    st.session_state[key] = value
+
+
+def ui_choice(label, options, *, key, index=0, format_func=str, show_label=True, parent=None, on_select=None):
+    """Navegación corporativa. La selección vive fuera del estado efímero del botón.
+    Los botones solo cambian de vista al pulsarlos; no escriben en Google Sheets.
+    Conserva las claves lógicas usadas por los accesos directos y el manual.
+    """
+    options=list(options)
+    if not options:
+        raise ValueError('Se requiere al menos una opción de navegación.')
+    if st.session_state.get(key) not in options:
+        st.session_state[key]=options[index]
+    selected=st.session_state[key]
+    parent=st if parent is None else parent
+    group_key=f'ui_nav_{len(options)}_{key}'
+    kwargs={'key':group_key} if 'key' in inspect.signature(st.container).parameters else {}
+    with parent.container(**kwargs):
+        if show_label:
+            st.markdown(f'<div class="ui-nav-label">{html.escape(label)}</div>',unsafe_allow_html=True)
+        columns=st.columns(len(options),gap='small')
+        for i,(col,value) in enumerate(zip(columns,options)):
+            active=value==selected
+            action={'on_click':on_select,'args':(value,)} if on_select else {'on_click':set_ui_choice,'args':(key,value)}
+            # Pulsar la opción activa no reinicia su formulario ni su navegación.
+            col.button(format_func(value),key=f'{group_key}_option_{i}',type='primary' if active else 'secondary',
+                use_container_width=True,**({} if active else action))
+    return selected
+
+
 def show_import53(data,scope):
     header('Stock HI','Importa el inventario físico o registra una nueva recepción de huevos.')
     options={'Stock HI':'Importar Excel','Recepción':'Registrar recepción'}
     if st.session_state.get('import_kind53') not in options:
         st.session_state['import_kind53']='Stock HI'
-    mode=st.radio('Operación de stock HI',list(options),format_func=options.__getitem__,horizontal=True,key='import_kind53',label_visibility='collapsed')
+    mode=ui_choice('Operación de stock HI',list(options),format_func=options.__getitem__,key='import_kind53',show_label=False)
     if mode=='Recepción':
         show_receipts(data,scope)
     else:
@@ -3646,7 +3717,7 @@ def show_machine_availability(data, scope):
     st.markdown('<div class="inc-kpis">'+home_metric56('plant','Incubadoras',n,PLANTAS[plant],'kpi-main')+home_metric56('confirm','Disponibles',n-busy,'Listas para cargar')+home_metric56('age','En incubación',busy,'Ciclos activos','kpi-accent')+'</div>',unsafe_allow_html=True)
     st.markdown(f'<div class="inc-occupancy"><div><b>Ocupación de planta</b><strong>{pct:.1f}%</strong></div><div class="inc-track" role="progressbar" aria-label="Ocupación de planta" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{pct:.1f}"><i style="width:{pct:.6f}%"></i></div></div>',unsafe_allow_html=True)
     labels={'Todas':f'Todas ({n})','Libres':f'Libres ({n-busy})','Ocupadas':f'Ocupadas ({busy})'}
-    view=st.radio('Estado de incubadora',list(labels),format_func=lambda x:labels[x],horizontal=True,key=context_key('inc_filter',plant),label_visibility='collapsed')
+    view=ui_choice('Estado de incubadora',list(labels),format_func=labels.__getitem__,key=context_key('inc_filter',plant),show_label=False)
     visible=[m for m in machines if view=='Todas' or (states[m['id_maquina']]['status']=='Ocupada')==(view=='Ocupadas')]
     if not visible:
         empty_state('Sin incubadoras '+('ocupadas' if view=='Ocupadas' else 'disponibles'),'Selecciona Todas para consultar el catálogo completo.'); return
@@ -3784,11 +3855,8 @@ def show_confirm53(data,scope):
         return
     header('Cargas de incubación','Gestiona la programación y registra las cargas de tus incubadoras.')
     # Botones explícitos: ninguna actualización de un input puede disparar un cambio de pestaña.
-    with st.container(**({'key':'one_load_tabs15'} if 'key' in inspect.signature(st.container).parameters else {})):
-        tabs=st.columns(2,gap='small')
-        for col,label in zip(tabs,('Programación','Incubadoras')):
-            col.button(label,key='one_tab15_'+label,type='primary' if view==label else 'secondary',
-                on_click=go_page,args=('Confirmar',label),use_container_width=True)
+    ui_choice('Cargas de incubación',['Programación','Incubadoras'],key='smart_load_view',show_label=False,
+        on_select=lambda value: go_page('Confirmar',value))
     if view=='Incubadoras':
         show_machine_availability(data,scope)
         return
@@ -3812,7 +3880,7 @@ def show_confirm53(data,scope):
 
 def show_consult53(data,scope):
     header('Consultar','Existencias, reporte de carga y movimientos en un solo lugar.')
-    kind=st.radio('Consulta',['Stock HI','Reporte final','Kardex'],horizontal=True,key='consult_kind53',label_visibility='collapsed')
+    kind=ui_choice('Consulta',['Stock HI','Reporte final','Kardex'],key='consult_kind53',show_label=False)
     if kind=='Stock HI': show_stock_simple(data,scope,view='Existencias')
     elif kind=='Reporte final': show_final_load(data,scope)
     else: show_moves_simple(data,scope,view='Kardex')
@@ -3993,7 +4061,7 @@ def smart_open_stock(day,level):
 
 
 def show_stock_simple(data,scope,view=None):
-    if view is None: view=st.radio('Vista de stock',['Existencias','Importar Excel'],horizontal=True,key='stock_view51',label_visibility='collapsed')
+    if view is None: view=ui_choice('Vista de stock',['Existencias','Importar Excel'],key='stock_view51',show_label=False)
     if view=='Importar Excel':
         show_stock_import(data,scope); return
     a,b=st.columns([1,2]); day=a.date_input('Fecha de corte',now().date(),max_value=now().date(),format='DD/MM/YYYY',key='stock51_day')
@@ -4024,11 +4092,11 @@ def show_stock_simple(data,scope,view=None):
 
 def show_load_simple(data,scope):
     header('Cargas de incubación','Importa Planeamiento, confirma las cargas reales y consulta el reporte final.')
-    view=st.radio('Vista de cargas',['Vista final','Importar Excel','Confirmar carga'],horizontal=True,key='load_view51',label_visibility='collapsed')
+    view=ui_choice('Vista de cargas',['Vista final','Importar Excel','Confirmar carga'],key='load_view51',show_label=False)
     if view=='Vista final': show_final_load(data,scope)
     elif view=='Importar Excel': show_planning(data,scope,'Importar programación')
     else:
-        method=st.radio('Origen',['Desde programación','Carga manual'],horizontal=True,key='load_method51')
+        method=ui_choice('Origen',['Desde programación','Carga manual'],key='load_method51')
         if method=='Desde programación': show_planning(data,scope,'Seguimiento y carga real')
         else: show_loads(data,scope)
 
@@ -4070,7 +4138,7 @@ def show_moves_simple(data,scope,view=None):
     if view is None:
         options=['Kardex','Transferencia','Baja / ajuste','Conteo físico']
         if st.session_state.get('moves_view51') not in options: st.session_state['moves_view51']='Kardex'
-        view=st.radio('Operación',options,horizontal=True,key='moves_view51',label_visibility='collapsed')
+        view=ui_choice('Operación',options,key='moves_view51',show_label=False)
     if view=='Transferencia': show_transfers(data,scope)
     elif view=='Baja / ajuste': show_adjustment(data,scope)
     elif view=='Conteo físico': show_count(data,scope)
@@ -4362,6 +4430,8 @@ GUIDE_ACTIONS=(
 
 def guide_highlight(i):
     selectors=[f'[class*="st-key-{k}"]' for k in GUIDE_TARGETS[i]]
+    # Los selectores de navegación ahora son grupos de botones, no radios.
+    selectors.extend(f'[class*="st-key-ui_nav_{n}_{k}"]' for k in GUIDE_TARGETS[i] for n in (2,3,4))
     # Resalta el área de pestañas de Catálogos y Auditoría cuando no hay clave.
     if i in (9,10): selectors.append('[data-testid="stMain"] [data-baseweb="tab-list"]')
     styles=','.join(selectors)
