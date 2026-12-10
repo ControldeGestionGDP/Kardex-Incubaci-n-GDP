@@ -485,6 +485,91 @@ def effective_loads(data, cutoff=None):
     return [m for m in moves if m['tipo'] == 'CARGA' and m['id_movimiento'] not in reversed_ids]
 
 
+MACHINE_EVENT = 'CICLO_INCUBADORA_V1'
+
+
+def machine_states(data):
+    """Estado actual por código real. Eventos explícitos prevalecen sobre el historial legado."""
+    states = {m['id_maquina']: dict(status='Disponible', day=None, cycle='', doc='', operator='')
+              for m in data['maquinas']}
+    # Antes de incorporar el control de ciclos no había registros de liberación.
+    # Por seguridad la última carga registrada deja la máquina ocupada hasta confirmación física.
+    legacy = sorted((m for m in data['movimientos'] if m['tipo']=='CARGA' and norm(m.get('causa'))!='CORRECCION DE CARGA'), key=lambda m: (txt(m.get('fecha_movimiento')), txt(m.get('creado_en'))))
+    for m in legacy:
+        mid = m.get('id_maquina')
+        if mid in states:
+            states[mid] = dict(status='Ocupada', day=parse_date(m.get('fecha_movimiento')), cycle=m['id_movimiento'],
+                               doc=txt(m.get('documento')), operator=txt(m.get('responsable')))
+    for row in data.get('parametros', []):
+        if row.get('clave') != MACHINE_EVENT: continue
+        event = json.loads(row['valor'])
+        mid = event['machine']
+        if mid not in states: continue
+        states[mid] = dict(status='Ocupada' if event['action']=='CARGA' else 'Disponible',
+                           day=parse_date(event['day']), cycle=row['id_parametro'],
+                           doc=event.get('doc',''), operator=row.get('responsable',''))
+    return states
+
+
+def available_machines(data, plant):
+    states = machine_states(data)
+    return [m for m in active_machines(data, plant) if states[m['id_maquina']]['status']=='Disponible']
+
+
+def machine_event_row(plant, mid, action, day, operator, doc='', expected=''):
+    return fields('parametros', dict(id_parametro=uid('INC'), planta=plant, clave=MACHINE_EVENT,
+        valor=json.dumps(dict(machine=mid, action=action, day=day.isoformat(), doc=doc, expected=expected),ensure_ascii=False),
+        responsable=operator, creado_en=stamp()))
+
+
+def machine_new_loads(moves):
+    # Una corrección contable no equivale a un nuevo ciclo físico.
+    reversed_ops = {m['id_operacion'] for m in moves if m['tipo']==REVERSAL_KIND}
+    return [m for m in moves if m['tipo']=='CARGA' and m['id_operacion'] not in reversed_ops]
+
+
+def validate_machine_lifecycle(data, groups):
+    states=machine_states(data)
+    incoming=defaultdict(list)
+    for m in machine_new_loads(groups.get('movimientos',[])):
+        incoming[m['id_maquina']].append(m)
+    for mid, rows in incoming.items():
+        state=states.get(mid)
+        if not state or state['status']!='Disponible':
+            raise ValueError(f'Incubadora {mid} ocupada o no disponible. Libérala únicamente después de finalizar físicamente el ciclo.')
+        context={(r['planta'],txt(r['fecha_movimiento'])[:10],norm(r['documento'])) for r in rows}
+        if len(context)!=1: raise ValueError('Una incubadora solo admite una carga por operación, fecha y documento.')
+        day=parse_date(rows[0]['fecha_movimiento'])
+        if not day or day>now().date() or (state['day'] and day<state['day']):
+            raise ValueError(f'Fecha de carga inválida o anterior a la última liberación de {mid}.')
+    seen=set()
+    for r in groups.get('parametros',[]):
+        if r.get('clave')!=MACHINE_EVENT: continue
+        e=json.loads(r['valor']); mid=e['machine']; state=states.get(mid)
+        if mid in seen: raise ValueError('Ciclo de incubadora duplicado.')
+        seen.add(mid)
+        if e['action']=='LIBERACION':
+            if mid in incoming or not state or state['status']!='Ocupada' or state['cycle']!=e['expected']:
+                raise ValueError(f'El estado de {mid} cambió. Actualiza antes de liberar.')
+            if not any(m['id_maquina']==mid for m in active_machines(data,r['planta'])) or not txt(r['responsable']):
+                raise ValueError('Incubadora activa y responsable obligatorios.')
+            day=parse_date(e['day'])
+            if not day or day!=now().date() or (state['day'] and day<state['day']): raise ValueError('La liberación debe confirmarse en la fecha actual.')
+        else:
+            raise ValueError('Evento de incubadora no permitido como operación independiente.')
+
+
+def add_machine_events(data, groups):
+    # Llamar solo tras validar, en la misma sección crítica y escritura de Sheets.
+    result_groups={k:list(v) for k,v in groups.items()}
+    by_machine=defaultdict(list)
+    for m in machine_new_loads(groups.get('movimientos',[])): by_machine[m['id_maquina']].append(m)
+    for mid, rows in by_machine.items():
+        m=rows[0]
+        result_groups.setdefault('parametros',[]).append(machine_event_row(m['planta'],mid,'CARGA',parse_date(m['fecha_movimiento']),m['responsable'],m['documento']))
+    return result_groups
+
+
 def correction_allowed(data, original):
     day = parse_date(original.get('fecha_movimiento'))
     if not day or day > now().date():
@@ -560,6 +645,7 @@ def smart_validate_write(data, groups):
     for p in groups.get('partidas',[]):
         if p.get('origen')=='APERTURA STOCK' and any(x['planta']==p['planta'] and x['almacen']==p['almacen'] for x in data['partidas']):
             raise ValueError('El almacén ya tiene apertura o historial. Actualiza y utiliza conciliación.')
+    validate_machine_lifecycle(data, groups)
     if not moves: return
     active={m['id_movimiento']:m for m in effective_loads(data)}
     reversed_now=set()
@@ -608,14 +694,16 @@ def smart_validate_write(data, groups):
 
 def batch_write(groups, book=None, sheet_map=None):
     if practice_active():
-        smart_validate_write(practice_data(),groups)
-        return _batch_write_unlocked(groups,book=book,sheet_map=sheet_map)
+        data=practice_data()
+        smart_validate_write(data,groups)
+        return _batch_write_unlocked(add_machine_events(data,groups),book=book,sheet_map=sheet_map)
     if book is not None or sheet_map is not None:
         return _batch_write_unlocked(groups,book=book,sheet_map=sheet_map)
     # Compartido por sesiones del mismo proceso; no es un bloqueo distribuido de Sheets.
     with smart_write_lock():
-        smart_validate_write(read_fresh(),groups)
-        return _batch_write_unlocked(groups)
+        data=read_fresh()
+        smart_validate_write(data,groups)
+        return _batch_write_unlocked(add_machine_events(data,groups))
 
 
 def _batch_write_unlocked(groups, book=None, sheet_map=None):
@@ -1066,17 +1154,25 @@ def manual_load_lines(data, plant, wh, fecha, mid):
             pages=(len(rows)+page_size-1)//page_size
             page=st.selectbox('Página',list(range(1,pages+1)),format_func=lambda x:f'{x} de {pages} · {len(rows)} partidas',key=context_key('loading_page',ctx,q,state,pages)) if pages>1 else 1
             if not mobile_device():
-                table_head,action_head=st.columns([5,1.15],gap='small')
+                table_head,action_head=st.columns([5,1.65],gap='small')
                 with table_head: st.markdown('<div class="sl-table-head"><span>Lote / Granja</span><span>F. postura</span><span>Edad</span><span>Días alm.</span><span>Disponible HI</span></div>',unsafe_allow_html=True)
-                with action_head: st.markdown('<div class="sl-action-head">Acción</div>',unsafe_allow_html=True)
+                with action_head: st.markdown('<div class="sl-action-head">HI a agregar</div>',unsafe_allow_html=True)
             for r in rows[(page-1)*page_size:page*page_size]:
                 rid=r['id_partida']; chosen=rid in draft
                 with st.container(border=True):
-                    info,action=st.columns([5,1.15],gap='small')
+                    info,action=st.columns([5,1.65],gap='small')
                     with info: st.markdown(loading_row(r,fecha,duplicates[(txt(r['lote']),txt(r['fecha_postura'])[:10])]>1),unsafe_allow_html=True)
-                    with action: st.button('✓ Agregado' if chosen else '＋ Agregar',key=context_key('loading_add',ctx,rid),disabled=chosen,
-                        on_click=loading_set,args=(ctx,rid,number(r['saldo'])),use_container_width=True)
-            st.caption('La selección no cambia al buscar, filtrar o pasar de página. Agregar propone todo el saldo; ajusta la cantidad antes de confirmar.')
+                    with action:
+                        if chosen:
+                            st.button('✓ Agregado',key=context_key('loading_add',ctx,rid),disabled=True,use_container_width=True)
+                        else:
+                            cap=int(r['saldo'])
+                            entry=context_key('loading_pick_qty',ctx,rid,cap)
+                            qty=st.number_input('HI a agregar',min_value=0,max_value=cap,value=0,step=1,key=entry,label_visibility='collapsed',help=f'Máximo disponible: {fmt(cap)} HI')
+                            st.button('＋ Agregar',key=context_key('loading_add',ctx,rid),disabled=qty<=0,
+                                on_click=loading_set,args=(ctx,rid,int(qty)),use_container_width=True)
+                            st.button('Todo el saldo',key=context_key('loading_add_all',ctx,rid),on_click=loading_set,args=(ctx,rid,cap),use_container_width=True)
+            st.caption('Ingresa la cantidad exacta y pulsa Agregar, o usa Todo el saldo. La selección se conserva al buscar, filtrar o pasar de página.')
     with right:
         st.markdown(f'<div class="sl-heading"><span class="sl-icon">{home_icon56("confirm")}</span><div><b>Carga en preparación</b><small>{html.escape(mid)} · {len(draft)} partidas</small></div></div>',unsafe_allow_html=True)
         if not draft: st.info('Agrega partidas desde el inventario para preparar la carga.')
@@ -1866,9 +1962,15 @@ def show_receipts(data, scope):
 def show_loads(data, scope):
     header("Nueva carga manual", "Prepara las partidas y confirma los huevos que realmente ingresaron a la incubadora.")
     plant, wh = operation_scope(data, scope, "load")
-    mach = active_machines(data, plant)
-    if not mach:
+    configured = active_machines(data, plant)
+    mach = available_machines(data, plant)
+    if not configured:
         st.warning("Antes de registrar una carga, configura las incubadoras reales de esta planta en Catálogos.")
+        return
+    st.caption(f'{len(mach)} de {len(configured)} incubadoras disponibles · Las ocupadas no admiten nuevas cargas.')
+    if not mach:
+        st.warning('No hay incubadoras disponibles. Libera una máquina cuando termine su ciclo físico.')
+        st.button('Consultar incubadoras',on_click=go_page,args=('Confirmar','Incubadoras'),key='manual_inc_status')
         return
     a,b,c = st.columns(3)
     mid = a.selectbox("Incubadora *", [m["id_maquina"] for m in mach],
@@ -2286,11 +2388,12 @@ def show_catalogs(data,scope):
                 result("Almacén agregado.")
             except Exception as exc: friendly_error(exc)
     with t2:
+        states=machine_states(data)
         _, review_puc = puc_catalog_seed(data["maquinas"])
         if review_puc:
             st.warning("Pucacaca: hay códigos de incubadoras existentes que requieren revisión antes de completar la numeración 01–24. No se han duplicado ni modificado máquinas.")
         frame([{"Planta":PLANTAS.get(m["id_planta"],m["id_planta"]),"Código":m["id_maquina"],
-           "Incubadora":m["nombre"],"Activo":m["activo"]} for m in data["maquinas"]],260)
+           "Incubadora":m["nombre"],"Activo":m["activo"],"Estado":states.get(m["id_maquina"],{}).get('status','—')} for m in data["maquinas"]],260)
         with st.form(confirm_key("add_machine")):
             plant = st.selectbox("Planta",list(PLANTAS),format_func=lambda p:PLANTAS[p],key="mach_pl")
             code = st.text_input("Código real de máquina *",placeholder="Ej. PUC-INC-01")
@@ -2799,7 +2902,7 @@ def bulk_execution_rows(data, requests, plant, wh, actual, doc, operator, includ
         except ValueError as exc:
             raise ValueError(f"Lote {r.get('lote','')} · {exc}") from exc
         work['movimientos'].extend(new); moves.extend(new)
-    validate_deltas(data,moves)
+    smart_validate_write(data,{'movimientos':moves})
     return moves
 
 
@@ -2817,9 +2920,10 @@ def show_bulk_load(data,scope,pending,day,done,sub):
     st.caption('Una planta, un almacén, una fecha real y una orden por operación. Puedes asignar distintas incubadoras.')
     plants=sorted({p['planta'] for p in pending})
     plant=plants[0] if len(plants)==1 else st.selectbox('Planta de la carga',plants,format_func=lambda p:PLANTAS[p],key=context_key('smart_bulk_plant',day,scope,tuple(plants)))
-    warehouses=plant_warehouses(data,plant); machines=active_machines(data,plant)
+    warehouses=plant_warehouses(data,plant); machines=available_machines(data,plant)
     if not warehouses or not machines:
-        st.warning('Configura el almacén y las incubadoras de esta planta antes de continuar.')
+        st.warning('Verifica el almacén y la disponibilidad de incubadoras antes de continuar.')
+        st.button('Consultar incubadoras',on_click=go_page,args=('Confirmar','Incubadoras'),key='bulk_inc_status')
         return
     wh=warehouses[0]['id_almacen'] if len(warehouses)==1 else st.selectbox('Almacén de salida',[w['id_almacen'] for w in warehouses],key=context_key('smart_bulk_wh',plant))
     actual=st.date_input('Fecha real de carga',value=min(now().date(),parse_date(day)),max_value=now().date(),format='DD/MM/YYYY',key=context_key('smart_bulk_date',plant,day))
@@ -2946,10 +3050,11 @@ def show_planning(data,scope,mode=None):
     practice_hint('Selecciona una línea pendiente. Puedes cambiar la cantidad real, siempre dentro del stock compatible.')
     mapping={p['id_plan']:p for p in pending}
     pid=st.selectbox('Línea programada',list(mapping),format_func=lambda k:f'{mapping[k]["fecha_carga"]} · {PLANTAS[mapping[k]["planta"]]} · Lote {mapping[k]["lote"]} · {mapping[k]["fecha_postura"]} · {fmt(number(mapping[k]["cantidad"])-done[k])} HI · línea {mapping[k]["fila_excel"]}',key=context_key('plan5_line',scope,chosen,tuple(mapping)))
-    p=mapping[pid]; plant=p['planta']; warehouses=plant_warehouses(data,plant); machines=active_machines(data,plant)
+    p=mapping[pid]; plant=p['planta']; warehouses=plant_warehouses(data,plant); machines=available_machines(data,plant)
     if p['incubadora']: machines=[m for m in machines if machine_matches(p['incubadora'], m)]
     if not warehouses or not machines:
-        st.warning('Falta configurar el almacén o la incubadora de esta planta. Si Planeamiento asignó una incubadora, su nombre o código debe coincidir.')
+        st.warning('No hay almacén o incubadora disponible compatible. Revisa la ocupación y la asignación de Planeamiento.')
+        st.button('Consultar incubadoras',on_click=go_page,args=('Confirmar','Incubadoras'),key='plan_inc_status')
         st.button('Configurar incubadoras',on_click=set_admin,args=('Catálogos y reglas',),key='plan52_catalog')
         return
     wh=warehouses[0]['id_almacen'] if len(warehouses)==1 else st.selectbox('Almacén de salida',[w['id_almacen'] for w in warehouses],key='plan5_wh_'+pid)
@@ -3203,12 +3308,48 @@ def show_import53(data,scope):
     show_stock_import(data,scope)
 
 
+def show_machine_availability(data, scope):
+    header('Disponibilidad de incubadoras','Consulta las máquinas y confirma su liberación cuando finalice el proceso físico.')
+    plant=scope if scope!='REG' else st.selectbox('Planta operativa',list(PLANTAS),format_func=lambda p:PLANTAS[p],key='inc_cycle_plant')
+    machines=active_machines(data,plant)
+    states=machine_states(data)
+    if not machines:
+        st.info('No hay incubadoras activas configuradas para esta planta.'); return
+    occupied=[m for m in machines if states[m['id_maquina']]['status']=='Ocupada']
+    a,b,c=st.columns(3)
+    a.metric('Incubadoras',len(machines)); b.metric('Disponibles',len(machines)-len(occupied)); c.metric('Ocupadas',len(occupied))
+    rows=[]
+    for m in machines:
+        state=states[m['id_maquina']]
+        rows.append({'Incubadora':m['id_maquina'],'Estado':state['status'],
+            'Desde':state['day'].strftime('%d/%m/%Y') if state['day'] else '—',
+            'Orden de carga':state['doc'] or '—'})
+    df=pd.DataFrame(rows)
+    def state_color(v): return 'color: #a75b0b; font-weight: 650' if v=='Ocupada' else 'color: #094780; font-weight: 650'
+    st.dataframe(df.style.map(state_color,subset=['Estado']) if hasattr(df.style,'map') else df.style.applymap(state_color,subset=['Estado']),hide_index=True,use_container_width=True,height=min(450,40+35*len(rows)))
+    if not occupied:
+        st.caption('Todas las incubadoras activas están disponibles según los registros. Verifica su condición física antes de cargar.'); return
+    st.markdown('**Liberar incubadora**')
+    st.caption('Hazlo solo cuando haya terminado el proceso y la máquina esté físicamente lista para una nueva carga. No modifica el stock HI.')
+    mid=st.selectbox('Incubadora ocupada',[m['id_maquina'] for m in occupied],key=context_key('inc_release_machine',plant,tuple(m['id_maquina'] for m in occupied)))
+    state=states[mid]
+    operator=operation_operator('inc_release_operator')
+    confirmed=st.checkbox('Confirmo que terminó el ciclo y que la incubadora está libre para volver a cargar.',key=confirm_key('inc_release_ok',plant,mid,state['cycle'],operator))
+    if st.button('Liberar incubadora',type='primary',disabled=not confirmed or not txt(operator),use_container_width=True,key='inc_release_save'):
+        try:
+            row=machine_event_row(plant,mid,'LIBERACION',now().date(),operator,expected=state['cycle'])
+            batch_write({'parametros':[row]})
+            result(f'{mid} liberada. Disponible para una nueva carga.')
+        except Exception as exc: friendly_error(exc)
+
+
 def show_confirm53(data,scope):
     header('Cargas de incubación','Importa el plan, confirma la ejecución o registra una carga fuera de programación.')
     st.session_state.setdefault('smart_load_view','Confirmar programación')
-    view=st.radio('Operación de carga',['Importar Excel','Confirmar programación','Carga manual'],horizontal=True,key='smart_load_view',label_visibility='collapsed')
+    view=st.radio('Operación de carga',['Importar Excel','Confirmar programación','Carga manual','Incubadoras'],horizontal=True,key='smart_load_view',label_visibility='collapsed')
     if view=='Importar Excel': show_planning(data,scope,'Importar programación')
     elif view=='Carga manual': show_loads(data,scope)
+    elif view=='Incubadoras': show_machine_availability(data,scope)
     else: show_planning(data,scope,'Seguimiento y carga real')
 
 
@@ -3502,7 +3643,7 @@ GUIDE_STEPS = (
      "Elige Fecha programada y Línea programada. Selecciona Incubadora real y Fecha real de carga; verifica Stock compatible y HI realmente cargados.",
      "Solo si la carga ocurrió, escribe el documento y confirma. Confirmar carga y descontar HI registra la salida real; puedes hacerlo parcialmente si corresponde."),
     ("Carga manual", "Carga manual", None,
-     "Selecciona planta, almacén, incubadora, fecha y orden. Pulsa Agregar en el inventario; en Carga en preparación ajusta los HI, usa todo el saldo o retira partidas. Revisa el resumen y confirma.",
+     "Selecciona planta, almacén, incubadora, fecha y orden. Ingresa los HI antes de pulsar Agregar, o usa Todo el saldo. En Carga en preparación ajusta o retira partidas. Revisa y confirma. La máquina queda ocupada; desde Incubadoras puedes liberarla cuando termine el ciclo físico.",
      "Utiliza esta opción únicamente para cargas fuera de programación. No repitas una carga ya confirmada desde el Excel."),
     ("Movimientos de inventario", "Movimientos de inventario", None,
      "En Operación, elige Ingreso, Transferencia, Baja / ajuste o Conteo físico. Kardex permite consultar los registros. Cada movimiento conserva su documento y responsable.",
