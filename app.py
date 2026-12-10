@@ -645,17 +645,45 @@ def status(r, data):
     return storage_level(r["dias_postura"])
 
 
-def storage_alerts(inv):
+def storage_alert_totals(inv):
     totals = defaultdict(int)
     for r in inv:
         if r["saldo"] > 0:
             totals[storage_level(r.get("dias_postura"))] += r["saldo"]
-    if totals["Crítico"]:
+    return totals
+
+
+def storage_alerts(inv, *, totals=None, include_age=True):
+    totals = storage_alert_totals(inv) if totals is None else totals
+    if include_age and totals["Crítico"]:
         st.error(f'{fmt(totals["Crítico"])} HI en estado crítico (13 días o más). Priorizar y coordinar su evaluación con Incubación.')
-    if totals["Intermedio"]:
+    if include_age and totals["Intermedio"]:
         st.warning(f'{fmt(totals["Intermedio"])} HI en estado intermedio (10–12 días). Priorizar su programación.')
     if totals["Sin datos"]:
         st.warning(f'{fmt(totals["Sin datos"])} HI sin fecha de postura válida. Revisa los registros.')
+
+
+def home_storage_cards(totals):
+    """Alertas integradas en la misma cuadrícula del inicio, sin nueva sección."""
+    specs = (
+        ("Crítico", "critical", "13 días o más", "Priorizar y coordinar evaluación con Incubación.", '<path d="M10.3 4.5 2.8 18a1.7 1.7 0 0 0 1.5 2.5h15.4a1.7 1.7 0 0 0 1.5-2.5L13.7 4.5a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4m0 3.5h.01"/>'),
+        ("Intermedio", "intermediate", "10–12 días", "Priorizar su programación.", '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
+    )
+    cards = []
+    active = sum(bool(totals.get(level, 0)) for level, *_ in specs)
+    for level, tone, age, action, path in specs:
+        qty = totals.get(level, 0)
+        if not qty:
+            continue
+        single = " storage-single" if active == 1 else ""
+        cards.append(
+            f'<div class="storage-card storage-{tone}{single}">'
+            f'<span class="storage-symbol"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{path}</svg></span>'
+            f'<div class="storage-copy"><div class="storage-label"><strong>{level}</strong><span>{age}</span></div>'
+            f'<div class="storage-action">{html.escape(action)}</div></div>'
+            f'<div class="storage-amount"><strong>{html.escape(fmt(qty))}</strong><span>HI</span></div></div>'
+        )
+    return cards
 
 
 def storage_load_notice(posture, day):
@@ -1208,6 +1236,39 @@ button:focus-visible, input:focus-visible, [role="combobox"]:focus-visible {outl
 .live-guide-kicker {color:var(--dp-blue);font-size:.73rem;letter-spacing:.085em;font-weight:700;border-left:3px solid var(--dp-orange);padding-left:9px;line-height:1.5;}
 [data-testid="stMain"] [class*="st-key-live_guide_panel"] {border-color:var(--dp-line);background:#fff;}
 @media(max-width:767px){[class*="st-key-live_guide_panel"] button{min-height:48px;white-space:normal;} .live-guide-kicker{overflow-wrap:anywhere;}}
+
+/* Alertas de Inicio: misma cuadrícula, sin encabezado ni sección adicional. */
+.home-grid > .storage-card {grid-column:span 3;min-width:0;box-sizing:border-box;display:flex;align-items:center;gap:14px;padding:16px 19px;border:1px solid var(--dp-line);border-left:3px solid var(--storage-tone);border-radius:15px;background:#fff;box-shadow:0 3px 12px rgba(9,71,128,.04);}
+.home-grid > .storage-card.storage-single {grid-column:1 / -1;}
+.storage-critical {--storage-tone:#b42332;--storage-tint:#fdf0f1;}
+.storage-intermediate {--storage-tone:#946200;--storage-tint:#fff5d9;}
+.storage-symbol {width:42px;height:42px;flex:0 0 42px;display:grid;place-items:center;color:var(--storage-tone);background:var(--storage-tint);border-radius:11px;}
+.storage-symbol svg {width:23px;height:23px;}
+.storage-copy {min-width:0;flex:1 1 0;}
+.storage-label {display:flex;align-items:baseline;flex-wrap:wrap;gap:3px 9px;line-height:1.4;}
+.storage-label strong {color:var(--storage-tone);font-size:.92rem;font-weight:700;}
+.storage-label span {color:var(--dp-muted);font-size:.76rem;}
+.storage-action {font-size:.79rem;color:var(--dp-muted);line-height:1.45;margin-top:5px;overflow-wrap:anywhere;}
+.storage-amount {display:flex;align-items:baseline;justify-content:flex-end;flex-wrap:wrap;gap:4px 6px;flex:0 0 auto;max-width:42%;text-align:right;color:var(--dp-blue);font-variant-numeric:tabular-nums;}
+.storage-amount strong {font-size:clamp(1.1rem,2vw,1.65rem);font-weight:740;letter-spacing:-.035em;line-height:1.2;overflow-wrap:anywhere;}
+.storage-amount span {font-size:.72rem;font-weight:650;color:var(--dp-muted);}
+@container (max-width:650px) {
+ .home-grid > .storage-card,.home-grid > .storage-card.storage-single {grid-column:1;padding:14px;gap:10px;}
+ .storage-symbol {width:36px;height:36px;flex-basis:36px;}
+ .storage-symbol svg {width:20px;height:20px;}
+ .storage-amount strong {font-size:1.18rem;}
+}
+@media (max-width:900px) {
+ .home-grid > .storage-card,.home-grid > .storage-card.storage-single {grid-column:1;padding:14px;gap:10px;}
+ .storage-symbol {width:36px;height:36px;flex-basis:36px;}
+ .storage-symbol svg {width:20px;height:20px;}
+ .storage-amount strong {font-size:1.18rem;}
+}
+@media (max-width:360px) {
+ .home-grid > .storage-card,.home-grid > .storage-card.storage-single {display:grid;grid-template-columns:36px minmax(0,1fr);gap:8px 10px;}
+ .storage-amount {grid-column:2;justify-content:flex-start;text-align:left;max-width:100%;}
+}
+
 </style>""", unsafe_allow_html=True)
 
 
@@ -2696,9 +2757,11 @@ def show_home_simple(data,scope):
         detail='Importa el stock y la programación, o selecciona una fecha con registros.' if not inv and not moves else 'Puedes importar un plan cuando lo recibas.'
         activity=f'<section class="activity-panel"><div class="activity-head"><span class="activity-icon">{home_icon56("activity")}</span><strong class="activity-title">{title}</strong></div><div class="activity-copy"><small>{detail}</small></div></section>'
     cards.extend([activity,regional_panel60(summary['regional'],scope)])
+    alert_totals=storage_alert_totals(inv)
+    cards.extend(home_storage_cards(alert_totals))
     st.markdown('<div class="home-dashboard"><div class="home-grid">'+''.join(cards)+'</div></div>',unsafe_allow_html=True)
     if any(r['saldo']<0 for r in inv): st.error('Hay saldos negativos. Revisa Auditoría antes de registrar nuevas operaciones.')
-    storage_alerts(inv)
+    storage_alerts(inv, totals=alert_totals, include_age=False)
     pending=pending_transfer_lines(data,day,scope)
     if pending: st.warning(f'{fmt(sum(r["pendiente"] for r in pending))} HI en tránsito, pendientes de recepción.')
     st.markdown('<div class="section-line home-actions-title"><h2>Operación diaria</h2><span>Accesos directos</span></div>',unsafe_allow_html=True)
