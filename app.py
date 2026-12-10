@@ -1200,21 +1200,26 @@ def manual_load_lines(data, plant, wh, fecha, mid):
                     table_head,action_head=st.columns([5,1.65],gap='small')
                     with table_head: st.markdown('<div class="sl-table-head"><span>Lote / Granja</span><span>F. postura</span><span>Edad</span><span>Días alm.</span><span>Disponible HI</span></div>',unsafe_allow_html=True)
                     with action_head: st.markdown('<div class="sl-action-head">HI a agregar</div>',unsafe_allow_html=True)
-                for r in rows[(page-1)*page_size:page*page_size]:
-                    rid=r['id_partida']; chosen=rid in draft
-                    with st.container(border=True):
-                        info,action=st.columns([5,1.65],gap='small')
-                        with info: st.markdown(loading_row(r,fecha,duplicates[(txt(r['lote']),txt(r['fecha_postura'])[:10])]>1),unsafe_allow_html=True)
-                        with action:
-                            if chosen:
-                                st.button('✓ Agregado',key=context_key('loading_add',ctx,rid),disabled=True,use_container_width=True)
-                            else:
-                                cap=int(r['saldo'])
-                                entry=context_key('loading_pick_qty',ctx,rid,cap)
-                                qty=st.number_input('HI a agregar',min_value=0,max_value=cap,value=0,step=1,key=entry,label_visibility='collapsed',help=f'Máximo disponible: {fmt(cap)} HI')
-                                st.button('＋ Agregar',key=context_key('loading_add',ctx,rid),disabled=qty<=0,
-                                    on_click=loading_add_quantity,args=(ctx,rid,entry,cap),use_container_width=True)
-                                st.button('Usar todo',key=context_key('loading_add_all',ctx,rid),on_click=loading_fill,args=(entry,cap),use_container_width=True)
+                keyed_inventory='key' in inspect.signature(st.container).parameters
+                with st.container(**({'key':'loading_inventory_compact'} if keyed_inventory else {})):
+                    for r in rows[(page-1)*page_size:page*page_size]:
+                        rid=r['id_partida']; chosen=rid in draft
+                        row_key=context_key('loading_compact_row',ctx,rid)
+                        with st.container(border=True,**({'key':row_key} if keyed_inventory else {})):
+                            info,action=st.columns([5,1.65],gap='small')
+                            with info:
+                                st.markdown(loading_row(r,fecha,duplicates[(txt(r['lote']),txt(r['fecha_postura'])[:10])]>1).replace('sl-row','sl-row sl-inventory-row',1),unsafe_allow_html=True)
+                            with action:
+                                if chosen:
+                                    st.button('✓ Agregado',key=context_key('loading_add',ctx,rid),disabled=True,use_container_width=True)
+                                else:
+                                    cap=int(r['saldo'])
+                                    entry=context_key('loading_pick_qty',ctx,rid,cap)
+                                    with st.container(**({'key':context_key('loading_compact_controls',ctx,rid)} if keyed_inventory else {})):
+                                        qty=st.number_input('HI a agregar',min_value=0,max_value=cap,value=0,step=1,key=entry,label_visibility='collapsed',help=f'Máximo disponible: {fmt(cap)} HI')
+                                        st.button('＋ Agregar',key=context_key('loading_add',ctx,rid),disabled=qty<=0,
+                                            on_click=loading_add_quantity,args=(ctx,rid,entry,cap),use_container_width=True)
+                                        st.button('Usar todo',key=context_key('loading_add_all',ctx,rid),on_click=loading_fill,args=(entry,cap),use_container_width=True)
                 st.caption('Indica los HI y pulsa Agregar. Usar todo completa la cantidad. Tus partidas se conservan al filtrar.')
     if mobile and not review:
         if draft: st.markdown('<div class="one-review-space" aria-hidden="true"></div>',unsafe_allow_html=True)
@@ -1860,6 +1865,33 @@ button:focus-visible, input:focus-visible, [role="combobox"]:focus-visible {outl
  [data-testid="stMain"] .st-key-one_pager [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]:nth-child(2){flex:3 1 0!important;}
  [data-testid="stDialog"] .inc-detail-grid{grid-template-columns:repeat(2,minmax(0,1fr));}
 }
+
+/* One Click — Rev. 14: inventario de carga manual compacto. Los tres widgets
+   nativos conservan sus claves, callbacks, límites y validaciones. */
+[data-testid="stMain"] :is(.st-key-loading_inventory_compact[data-testid="stVerticalBlock"], .st-key-loading_inventory_compact [data-testid="stVerticalBlock"]) {gap:7px!important;}
+[data-testid="stMain"] [class*="st-key-loading_compact_row_"] {min-width:0;}
+[data-testid="stMain"] [class*="st-key-loading_compact_row_"] [data-testid="stHorizontalBlock"]:has(.sl-inventory-row) {align-items:center!important;gap:10px!important;}
+[data-testid="stMain"] [class*="st-key-loading_compact_row_"] [data-testid="stColumn"] {min-width:0!important;}
+.sl-inventory-row {padding:2px 0;line-height:1.35;}
+.sl-inventory-row small {margin-top:2px;}
+/* Streamlit renders a keyed container as a vertical block (or a wrapper).
+   Grid keeps the number field above the two actions without nested columns. */
+[data-testid="stMain"] :is([class*="st-key-loading_compact_controls_"][data-testid="stVerticalBlock"], [class*="st-key-loading_compact_controls_"] [data-testid="stVerticalBlock"]) {
+ display:grid!important;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);align-items:center;gap:4px 6px!important;min-width:0;
+}
+[data-testid="stMain"] :is([class*="st-key-loading_compact_controls_"][data-testid="stVerticalBlock"], [class*="st-key-loading_compact_controls_"] [data-testid="stVerticalBlock"]) > :first-child {grid-column:1/-1;}
+[data-testid="stMain"] [class*="st-key-loading_compact_controls_"] :is([data-testid="stElementContainer"],[data-testid="stNumberInput"],[data-testid="stButton"]) {min-width:0!important;width:100%;margin:0!important;}
+[data-testid="stMain"] [class*="st-key-loading_compact_controls_"] [data-testid="stNumberInput"] input {min-width:0;}
+[data-testid="stMain"] [class*="st-key-loading_compact_controls_"] [data-testid="stButton"] button {min-height:36px!important;height:auto;padding:4px 5px!important;font-size:.74rem;white-space:normal;line-height:1.2;}
+[data-testid="stMain"] [class*="st-key-loading_compact_controls_"] [data-testid="stButton"] button p {font-size:.74rem;line-height:1.2;margin:0;}
+[data-testid="stMain"] [class*="st-key-loading_compact_controls_"] [class*="st-key-loading_add_all_"] button {min-height:36px!important;padding:3px 2px!important;}
+@media(max-width:900px){
+ [data-testid="stMain"] [class*="st-key-loading_compact_row_"] [data-testid="stHorizontalBlock"]:has(.sl-inventory-row){gap:8px!important;}
+ [data-testid="stMain"] [class*="st-key-loading_compact_controls_"] [data-testid="stButton"] button {min-height:44px!important;font-size:.83rem;}
+ [data-testid="stMain"] [class*="st-key-loading_compact_controls_"] [data-testid="stButton"] button p {font-size:.83rem;}
+ [data-testid="stMain"] [class*="st-key-loading_compact_controls_"] [class*="st-key-loading_add_all_"] button {min-height:44px!important;}
+}
+
 </style>""", unsafe_allow_html=True)
 
 
@@ -3131,8 +3163,14 @@ def show_planning(data,scope,mode=None):
         if st.button('Guardar programación (sin descontar stock)',type='primary',disabled=not sure or not operator.strip(),key='plan5_save',use_container_width=True):
             try:
                 fresh=read_fresh(); records=plan_groups(fresh,rows,resolved,upload.name,operator)
-                if not records: st.info('La programación vigente ya coincide con estos datos. No se duplicó.')
-                else: batch_write({'planes':records}); result(f'Programación guardada: {len(records)} líneas. No se descontó stock.', ('Confirmar',None))
+                if records:
+                    batch_write({'planes':records})
+                # Volver a la programación, nunca al importador ni a Incubadoras.
+                st.session_state['smart_load_view']='Programación'
+                st.session_state['smart_plan_mode13']='Seguimiento'
+                message=(f'Programación guardada: {len(records)} líneas. No se descontó stock.' if records
+                         else 'La programación vigente ya coincide con estos datos. No se duplicó.')
+                result(message, ('Confirmar','Programación'))
             except Exception as e: friendly_error(e)
         return
     plans=latest_plans(data,scope)
@@ -3415,7 +3453,12 @@ def go_page(page, sub=None):
         set_admin('Movimientos de inventario'); return
     st.session_state['main_nav53']=page
     if page=='Importar': st.session_state['import_kind53']='Stock HI'
-    if page=='Confirmar': st.session_state['smart_load_view']=sub or 'Incubadoras'
+    if page=='Confirmar':
+        if sub in ('Importar Excel','Importar programación','Confirmar programación','Confirmar carga','Programación'):
+            st.session_state['smart_load_view']='Programación'
+            st.session_state['smart_plan_mode13']='Importar' if sub in ('Importar Excel','Importar programación') else 'Seguimiento'
+        else:
+            st.session_state['smart_load_view']=sub or 'Incubadoras'
     if page=='Consultar' and sub: st.session_state['consult_kind53']=sub
 
 
@@ -3615,27 +3658,65 @@ def show_incubation_detail(data,plant,mid,state):
 
 
 
+def normalize_load_navigation(data,scope):
+    """Compatibilidad con sesiones anteriores y elección del flujo inicial."""
+    view=st.session_state.setdefault('smart_load_view','Incubadoras')
+    if view in ('Importar Excel','Importar programación','Confirmar programación','Confirmar carga'):
+        st.session_state['smart_plan_mode13']='Importar' if view in ('Importar Excel','Importar programación') else 'Seguimiento'
+        view='Programación'
+        st.session_state['smart_load_view']=view
+    if view not in ('Programación','Incubadoras','Carga manual'):
+        view='Incubadoras'
+        st.session_state['smart_load_view']=view
+    if view=='Programación':
+        mode=st.session_state.setdefault('smart_plan_mode13','Seguimiento')
+        if mode not in ('Importar','Seguimiento') or (mode=='Seguimiento' and not latest_plans(data,scope)):
+            st.session_state['smart_plan_mode13']='Importar'
+    return view
+
+
 def sync_load_tab():
-    st.session_state['smart_load_view']=st.session_state['smart_load_tab12']
+    view=st.session_state['smart_load_tab13']
+    st.session_state['smart_load_view']=view
+    if view=='Programación':
+        st.session_state['smart_plan_mode13']='Seguimiento'
+
+
+def set_plan_mode13(mode):
+    st.session_state['smart_load_view']='Programación'
+    st.session_state['smart_plan_mode13']=mode
 
 
 def show_confirm53(data,scope):
-    view=st.session_state.setdefault('smart_load_view','Incubadoras')
+    view=normalize_load_navigation(data,scope)
     if view=='Carga manual':
-        # Pantalla interna; la ruta normal nace en una máquina disponible.
         st.button('← Volver a incubadoras',key='loading_back_inc12',on_click=go_page,args=('Confirmar','Incubadoras'))
         show_loads(data,scope)
         return
-    header('Cargas de incubación','Importa el plan, confirma la ejecución o carga una incubadora disponible.')
-    tabs=['Importar Excel','Confirmar programación','Incubadoras']
-    if view not in tabs: view='Incubadoras'
-    st.session_state['smart_load_view']=view
-    if st.session_state.get('smart_load_tab12')!=view:
-        st.session_state['smart_load_tab12']=view
-    view=st.radio('Operación de carga',tabs,horizontal=True,key='smart_load_tab12',on_change=sync_load_tab,label_visibility='collapsed')
-    if view=='Importar Excel': show_planning(data,scope,'Importar programación')
-    elif view=='Incubadoras': show_machine_availability(data,scope)
-    else: show_planning(data,scope,'Seguimiento y carga real')
+    header('Cargas de incubación','Gestiona la programación y registra las cargas de tus incubadoras.')
+    tabs=['Programación','Incubadoras']
+    if st.session_state.get('smart_load_tab13')!=view:
+        st.session_state['smart_load_tab13']=view
+    view=st.radio('Operación de carga',tabs,horizontal=True,key='smart_load_tab13',on_change=sync_load_tab,label_visibility='collapsed')
+    if view=='Incubadoras':
+        show_machine_availability(data,scope)
+        return
+    plans=latest_plans(data,scope)
+    importing=st.session_state.get('smart_plan_mode13')=='Importar' or not plans
+    if importing:
+        if plans:
+            st.button('← Volver a programación',key='plan13_back',on_click=set_plan_mode13,args=('Seguimiento',))
+        else:
+            st.caption('Aún no hay programación para esta planta. Importa el Excel de Planeamiento para comenzar.')
+        show_planning(data,scope,'Importar programación')
+    else:
+        a,b=st.columns([3,1],gap='small')
+        with a:
+            st.markdown('**Programación de carga**')
+            st.caption('Revisa las cargas pendientes y confirma únicamente las ejecutadas.')
+        with b:
+            st.button('Importar Excel',key='plan13_import',on_click=set_plan_mode13,args=('Importar',),use_container_width=True)
+        show_planning(data,scope,'Seguimiento y carga real')
 
 
 def show_consult53(data,scope):
@@ -3927,8 +4008,8 @@ GUIDE_STEPS = (
      "Pulsa Selecciona el Excel de stock HI (hoja Stock). Usa el archivo de inventario de tu planta. Si falta la granja, abre Granja de origen · maestro de reproductoras y sube Reproductoras Calidad.",
      "Comprueba la fecha efectiva del corte, las llegadas posteriores y los HI incluidos. En una primera apertura, confirma solo si corresponde al saldo físico. Si ya hay historial, revisa las diferencias: no se suman al stock automáticamente."),
     ("Importar programación", "Importar", "Programación",
-     "Pulsa PROGRAMACIÓN CARGA H.I. · hoja TD y elige el Excel de Planeamiento. Revisa fechas completas, lotes, cantidad y la incubadora (columna L).",
-     "Guardar programación (sin descontar stock) registra el plan. No representa una carga real hasta que la confirmes."),
+     "En Cargas, abre Programación. Si ya existe un plan, pulsa Importar Excel. Elige el archivo de Planeamiento (hoja TD) y revisa fechas, lotes, cantidades e incubadora (columna L).",
+     "Guardar programación (sin descontar stock) registra el plan y vuelve al seguimiento. No representa una carga real hasta que la confirmes."),
     ("Confirmar carga real", "Confirmar", None,
      "Elige Fecha programada y Línea programada. Selecciona Incubadora real y Fecha real de carga; verifica Stock compatible y HI realmente cargados.",
      "Solo si la carga ocurrió, escribe el documento y confirma. Confirmar carga y descontar HI registra la salida real; puedes hacerlo parcialmente si corresponde."),
@@ -4012,7 +4093,7 @@ def guide_cancel_intro():
 
 def guide_start():
     # Se preserva el contexto real, pero se descartan los borradores (aviso previo).
-    keep = {k:st.session_state[k] for k in ("global_plant","operador","main_nav53","admin_view","import_kind53","consult_kind53","quality_index_session","smart_load_view") if k in st.session_state}
+    keep = {k:st.session_state[k] for k in ("global_plant","operador","main_nav53","admin_view","import_kind53","consult_kind53","quality_index_session","smart_load_view","smart_plan_mode13") if k in st.session_state}
     for k in list(st.session_state.keys()):
         del st.session_state[k]
     st.session_state.update({"practice_active":True,"practice_restore":keep,
@@ -4137,8 +4218,8 @@ def guide_go(index):
 def guide_on_target(page,sub):
     admin=st.session_state.get("admin_view","")
     if page=="Carga manual": return admin==page or (not admin and st.session_state.get('main_nav53')=='Confirmar' and st.session_state.get('smart_load_view') in ('Incubadoras','Carga manual'))
-    if page=="Importar" and sub=="Programación": return not admin and st.session_state.get('main_nav53')=='Confirmar' and st.session_state.get('smart_load_view')=='Importar Excel'
-    if page=="Confirmar": return not admin and st.session_state.get('main_nav53')=='Confirmar' and st.session_state.get('smart_load_view','Confirmar programación')=='Confirmar programación'
+    if page=="Importar" and sub=="Programación": return not admin and st.session_state.get('main_nav53')=='Confirmar' and st.session_state.get('smart_load_view')=='Programación' and st.session_state.get('smart_plan_mode13')=='Importar'
+    if page=="Confirmar": return not admin and st.session_state.get('main_nav53')=='Confirmar' and st.session_state.get('smart_load_view')=='Programación' and st.session_state.get('smart_plan_mode13','Seguimiento')=='Seguimiento'
     if page in ("Movimientos de inventario","Catálogos y reglas","Auditoría","Trazabilidad"):
         return admin==page
     if admin or st.session_state.get("main_nav53","Inicio")!=page: return False
@@ -4159,7 +4240,7 @@ def guide_follow_route():
 GUIDE_TARGETS=(
     ("global_plant","operador","home_action_stock"),
     ("stock5_file_","practice_sample_stock","stock5_cut_","stock5_ok_","stock5_save"),
-    ("plan5_file_","practice_sample_plan","plan5_days_","plan5_sure_","plan5_save"),
+    ("plan13_import","plan5_file_","practice_sample_plan","plan5_days_","plan5_sure_","plan5_save"),
     ("smart_confirm_mode_","smart_bulk_selection_","smart_bulk_save","plan53_day_","plan5_line_","plan5_machine_","plan5_qty_","plan5_real_doc_","plan5_real_sure_","plan5_real_save_"),
     ("inc_tile_","load_date","load_doc","loading_add_","loading_qty_","loading_all_","load_ok_","loading_save"),
     ("moves_view51",),
@@ -4299,6 +4380,8 @@ def main():
             read_sheets.clear(); setup.clear(); workbook.clear(); st.rerun()
         st.markdown('<footer class="institutional-footer"><strong>Desarrollado por Gerencia de Planeamiento Estratégico</strong><small>Grupo Don Pollo</small></footer>',unsafe_allow_html=True)
         st.stop()
+    if st.session_state.get("main_nav53")=="Confirmar" and not st.session_state.get("admin_view"):
+        normalize_load_navigation(data,scope)
     if practice_active():
         guide_follow_route()
         st.markdown('<div class="practice-banner" role="status"><strong>MODO PRÁCTICA</strong><span>Datos ficticios · sin conexión de escritura a Google Sheets</span></div>',unsafe_allow_html=True)
