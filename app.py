@@ -1,7 +1,7 @@
-"""IncubaTrack Regional 4.1 | Don Pollo
+"""IncubaTrack Regional 5.0 | Don Pollo
 
 Streamlit + un Google Sheets para Tarapoto, Pucacaca y Loreto.
-No utiliza SQL. No sobrescribe hojas antiguas: crea IT4_*.
+No utiliza SQL. No sobrescribe hojas antiguas: crea cuatro hojas IT5_*.
 
 Integridad: movimientos inmutables, saldo derivado del kardex, escritura multihoja
 mediante Google Sheets spreadsheets.batchUpdate (appendCells), IDs idempotentes.
@@ -16,6 +16,10 @@ from zoneinfo import ZoneInfo
 import hashlib
 import html
 import io
+import json
+import os
+from pathlib import Path
+import unicodedata
 import re
 import uuid
 import zipfile
@@ -40,10 +44,10 @@ TABLAS = {
     "partidas": ("IT4_Partidas", ["id_partida", "planta", "almacen", "ubicacion", "lote", "granja", "procedencia",
         "tipo_hi", "fecha_postura", "edad_repro", "fecha_ingreso", "cantidad_inicial", "documento", "responsable",
         "observacion", "origen", "id_partida_padre", "id_transferencia", "id_linea_transferencia",
-        "codigo_excel", "fila_excel", "importacion_id", "creado_en"]),
+        "codigo_excel", "fila_excel", "importacion_id", "creado_en", "lote_pr", "fecha_llegada_original"]),
     "movimientos": ("IT4_Movimientos", ["id_movimiento", "id_operacion", "fecha_movimiento", "planta", "almacen",
         "id_partida", "tipo", "cantidad", "variacion", "id_maquina", "id_transferencia", "documento", "responsable",
-        "causa", "observacion", "importacion_id", "creado_en"]),
+        "causa", "observacion", "importacion_id", "creado_en", "id_plan"]),
     "transferencias": ("IT4_Transferencias", ["id_transferencia", "fecha_despacho", "planta_origen", "almacen_origen",
         "planta_destino", "almacen_destino", "documento", "responsable", "transportista", "placa", "logtag", "observacion", "creado_en"]),
     "lineas": ("IT4_Transfer_Detalle", ["id_linea", "id_transferencia", "id_partida_origen", "cantidad_enviada", "creado_en"]),
@@ -54,6 +58,14 @@ TABLAS = {
         "diferencia", "documento", "responsable", "observacion", "creado_en"]),
     "parametros": ("IT4_Parametros", ["id_parametro", "planta", "clave", "valor", "responsable", "creado_en"]),
 }
+
+
+TABLAS["planes"] = ("IT5_Programacion", ["id_plan", "version", "planta", "fecha_carga", "lote", "lote_pr", "granja", "fecha_postura", "edad_repro", "cantidad", "incubadora", "fila_excel", "archivo", "responsable", "creado_en"])
+LEGACY = {k: (name, [c for c in cols if c not in ("lote_pr", "fecha_llegada_original", "id_plan")]) for k, (name, cols) in TABLAS.items() if k != "planes"}
+PHYSICAL = {"IT5_Partidas": TABLAS["partidas"][1], "IT5_Movimientos": TABLAS["movimientos"][1],
+            "IT5_Programacion": TABLAS["planes"][1], "IT5_Registro": ["tipo_registro", "id", "planta", "datos_json"]}
+DIRECT = {"partidas": "IT5_Partidas", "movimientos": "IT5_Movimientos", "planes": "IT5_Programacion"}
+QUALITY_DIR = Path(r"C:\Users\humbertoatoche\OneDrive - Don Pollo La Libertad S.A.C(1)\Control de Gestión - Documentos\02_Bases de Datos\01_Producción\02_Reproductoras\2025")
 
 
 def now():
@@ -335,7 +347,7 @@ def read_legacy_v31():
     return legacy_v31_plan(*result)
 
 
-# --------- Google Sheets: 10 hojas IT4_ separadas de datos anteriores ---------
+# --------- Google Sheets: cuatro hojas IT5_ separadas de datos anteriores ---------
 @st.cache_resource(show_spinner=False)
 def workbook():
     try:
@@ -365,33 +377,27 @@ def batch_values(names, *, book=None, first_two=False):
 
 @st.cache_resource(show_spinner=False)
 def setup():
-    """Inicializa tablas y verifica las 10 cabeceras con una sola lectura.
-
-    Se conserva el mapa de hojas en memoria para que las escrituras no vuelvan a
-    consultar metadatos en cada operación.
-    """
     book = workbook()
-    sheets = {s.title: s for s in book.worksheets()}
-    for name, headers in TABLAS.values():
+    sheets = {w.title:w for w in book.worksheets()}
+    for name, headers in PHYSICAL.items():
         if name not in sheets:
-            w = book.add_worksheet(title=name, rows=3000, cols=len(headers))
+            w = book.add_worksheet(title=name, rows=300, cols=len(headers))
             w.append_row(headers, value_input_option="RAW")
             sheets[name] = w
-    names = [name for name, _ in TABLAS.values()]
-    preview = dict(zip(names, batch_values(names, book=book, first_two=True)))
-    for name, headers in TABLAS.values():
-        if not preview[name] or preview[name][0] != headers:
-            raise RuntimeError(f"Los encabezados de '{name}' no coinciden con esta versión. No se modificarán.")
-    initial_rows = {}
-    if len(preview[TABLAS["plantas"][0]]) == 1:
-        initial_rows["plantas"] = [{"id_planta": code, "nombre": nombre, "activo": "SI"}
-                                   for code, nombre in PLANTAS.items()]
-    if len(preview[TABLAS["almacenes"][0]]) == 1:
-        initial_rows["almacenes"] = [{"id_almacen": f"ALM-{code}", "id_planta": code,
-                                       "nombre": "Almacén principal (provisional)",
-                                       "activo": "SI", "creado_en": stamp()} for code in PLANTAS]
-    if initial_rows:
-        batch_write(initial_rows, book=book, sheet_map=sheets)
+    names = list(PHYSICAL)
+    for name, values in zip(names, batch_values(names, book=book, first_two=True)):
+        if not values or values[0] != PHYSICAL[name]:
+            raise RuntimeError(f"Encabezados incompatibles: {name}. No se modificaron datos.")
+    # Defaults solo si no existen registros del catálogo.
+    existing = batch_values(["IT5_Registro"], book=book)[0]
+    kinds = {r[0] for r in existing[1:] if r}
+    seed = {}
+    if "plantas" not in kinds:
+        seed["plantas"] = [fields("plantas", {"id_planta":p,"nombre":n,"activo":"SI"}) for p,n in PLANTAS.items()]
+    if "almacenes" not in kinds:
+        seed["almacenes"] = [fields("almacenes", {"id_almacen":f"ALM-{p}","id_planta":p,"nombre":"Almacén principal","activo":"SI","creado_en":stamp()}) for p in PLANTAS]
+    if seed:
+        batch_write(seed, book=book, sheet_map=sheets)
     return sheets
 
 
@@ -407,43 +413,48 @@ def cell_value(v):
 
 
 def batch_write(groups, book=None, sheet_map=None):
-    """Un API batchUpdate: agregar filas en varias hojas en una sola solicitud."""
     book = book if book is not None else workbook()
-    # setup() está en caché y conserva los IDs. No pedir worksheets() al escribir.
     sheet_map = sheet_map if sheet_map is not None else setup()
-    requests = []
+    physical_rows = defaultdict(list)
     for kind, rows in groups.items():
-        if not rows:
-            continue
-        name, headers = TABLAS[kind]
-        values = [{"values": [{"userEnteredValue": cell_value(row.get(c, ""))} for c in headers]}
-                  for row in rows]
-        # Una solicitud por bloque; permite operaciones de varias pestañas conjuntamente.
-        requests.append({"appendCells": {"sheetId": sheet_map[name].id, "rows": values,
-                                          "fields": "userEnteredValue"}})
+        for row in rows:
+            if kind in DIRECT:
+                name = DIRECT[kind]
+                vals = [row.get(c, "") for c in PHYSICAL[name]]
+            else:
+                name = "IT5_Registro"
+                key = TABLAS[kind][1][0]
+                vals = [kind, row.get(key,""), row.get("planta") or row.get("id_planta") or row.get("planta_origen") or "", json.dumps(row, ensure_ascii=False, separators=(",",":"))]
+            physical_rows[name].append({"values":[{"userEnteredValue":cell_value(v)} for v in vals]})
+    requests = [{"appendCells":{"sheetId":sheet_map[name].id,"rows":rows,"fields":"userEnteredValue"}} for name,rows in physical_rows.items()]
     if requests:
-        book.batch_update({"requests": requests})
+        book.batch_update({"requests":requests})
         read_sheets.clear()
 
 
-@st.cache_data(ttl=60, show_spinner=False)
+@st.cache_data(ttl=90, show_spinner=False)
 def read_sheets():
-    """Un solo batchGet para todas las tablas, con caché compartida 60 segundos.
-
-    Las escrituras invalidan esta caché y los formularios críticos fuerzan una
-    relectura antes de comprobar stock.
-    """
-    result = blank()
-    names = [name for name, _ in TABLAS.values()]
-    groups = batch_values(names)
-    for (kind, (_, cols)), values in zip(TABLAS.items(), groups):
-        if not values:
-            continue
-        if values[0] != cols:
-            raise RuntimeError(f"Encabezados inesperados en {TABLAS[kind][0]}; lectura cancelada.")
-        result[kind] = [dict(zip(cols, (row + [""] * len(cols))[:len(cols)]))
-                        for row in values[1:] if any(txt(v) for v in row)]
-    return result
+    data = blank()
+    names = list(PHYSICAL)
+    reverse = {v:k for k,v in DIRECT.items()}
+    for name, values in zip(names, batch_values(names)):
+        cols = PHYSICAL[name]
+        if not values or values[0] != cols:
+            raise RuntimeError(f"Lectura incompleta o encabezados inesperados: {name}")
+        for row in values[1:]:
+            if not any(txt(v) for v in row): continue
+            row = (row + [""]*len(cols))[:len(cols)]
+            if name in reverse:
+                data[reverse[name]].append(dict(zip(cols,row)))
+            else:
+                kind = row[0]
+                if kind not in TABLAS or kind in DIRECT:
+                    raise RuntimeError(f"Tipo de registro desconocido: {kind}")
+                payload = json.loads(row[3])
+                if not isinstance(payload,dict) or txt(payload.get(TABLAS[kind][1][0])) != txt(row[1]):
+                    raise RuntimeError("Registro inconsistente en IT5_Registro")
+                data[kind].append(fields(kind,payload))
+    return data
 
 
 def read_fresh():
@@ -682,9 +693,9 @@ def stock_view_rows(data, cutoff, scope):
     out = []
     for r in filtered_inventory(data, cutoff, scope):
         out.append({"Planta": PLANTAS.get(r["planta"], r["planta"]), "Almacén": r["almacen"],
-           "Ubicación": r["ubicacion"], "Lote": r["lote"], "Clase": r["tipo_hi"],
+           "Ubicación": r["ubicacion"], "Lote": r["lote"], "Lote PR":r.get("lote_pr",""), "Granja":r.get("granja",""), "Clase": r["tipo_hi"],
            "Postura": r["fecha_postura"][:16], "Edad repro": r["edad_repro"],
-           "Recepción": r["fecha_ingreso"], "HI ingresados": r["cantidad_inicial"],
+           "Recepción": r.get("fecha_llegada_original") or r["fecha_ingreso"], "HI ingresados": r["cantidad_inicial"],
            "Saldo HI": r["saldo"], "Cajas completas": max(r["saldo"], 0)//HI_CAJA,
            "Días postura": r["dias_postura"], "Estado": status(r, data), "Documento": r["documento"],
            "Partida ID": r["id_partida"]})
@@ -705,11 +716,11 @@ def show_dashboard(data, scope):
     pending = pending_transfer_lines(data, cutoff, scope)
     a,b,c,d,e = st.columns(5)
     a.metric("Saldo disponible", fmt(available))
-    b.metric("Ingresos HI", fmt(incoming))
+    b.metric("Ingresos registrados", fmt(incoming))
     c.metric("Cargados a máquinas", fmt(load))
     d.metric("Enviados a otras plantas", fmt(tr_out))
     e.metric("En tránsito al destino", fmt(sum(x["pendiente"] for x in pending)))
-    st.caption("Los indicadores de movimientos son acumulados hasta el corte. El tránsito no forma parte del saldo disponible de ninguna planta.")
+    st.caption("Las aperturas de stock no son recepciones históricas. Los indicadores de movimientos son acumulados hasta el corte. El tránsito no forma parte del saldo disponible de ninguna planta.")
     lft, rgt = st.columns([1.1, .9], gap="large")
     with lft:
         st.subheader("Disponibilidad por planta")
@@ -988,7 +999,7 @@ def show_transfers(data, scope):
                         if ok>0:
                             part = fields("partidas",{"id_partida":child_id,"planta":latest["planta_destino"],
                               "almacen":latest["almacen_destino"],"ubicacion":location,"lote":parent["lote"],
-                              "granja":parent["granja"],"procedencia":parent["procedencia"],"tipo_hi":parent["tipo_hi"],
+                              "granja":parent["granja"],"lote_pr":parent.get("lote_pr", ""),"fecha_llegada_original":f_arrive.isoformat(),"procedencia":parent["procedencia"],"tipo_hi":parent["tipo_hi"],
                               "fecha_postura":parent["fecha_postura"],"edad_repro":parent["edad_repro"],
                               "fecha_ingreso":f_arrive.isoformat(),"cantidad_inicial":int(ok),"documento":doc,
                               "responsable":operator,"observacion":note,"origen":"TRANSFERENCIA",
@@ -1260,98 +1271,516 @@ def show_catalogs(data,scope):
             except Exception as exc: st.error(str(exc))
 
 
-def show_import(data):
-    header("Importación histórica", "Incorpora los datos anteriores a IT4_* sin sobrescribir otras hojas de Google Sheets.")
-    st.warning("Usa una única fuente de apertura: Excel O versión 3.1. Si ya ingresaste datos en v4 para Pucacaca, se bloquea la migración.")
-    t1,t2 = st.tabs(["Desde Excel original", "Desde IncubaTrack 3.1"])
-    with t1:
-        file=st.file_uploader("Archivo Control Almacen de HI DonPollo.xlsx",type=["xlsx"])
-        if not file:
-            st.info("Selecciona el Excel para una vista previa; no se escribirá nada hasta tu confirmación.")
-            return
-        try:
-            blob=file.getvalue()
-            if len(blob)>12_000_000:
-                raise ValueError("Archivo mayor a 12 MB. Verifica su contenido.")
-            plan=import_excel_plan(blob)
-            a,b,c,d=st.columns(4)
-            a.metric("Recepciones",len(plan["partidas"]))
-            b.metric("Cargas históricas",sum(m["tipo"]=="CARGA" for m in plan["movimientos"]))
-            c.metric("Ingresos HI",fmt(plan["incoming"]))
-            d.metric("Saldo calculado",fmt(plan["balance"]))
-            st.caption("Huella del archivo: "+plan["batch"])
-            if plan["duplicates"]:
-                st.warning(f"{len(plan['duplicates'])} códigos históricos se repiten. Se preservan como recepciones diferentes con IDs internos únicos.")
-            for note in plan["issues"][:20]:
-                st.error(note)
-            if plan["issues"]:
-                st.error("Hay incidencias de lectura; resuélvelas antes de aprobar una migración definitiva.")
-            with st.expander("Vista previa de primeras 15 recepciones"):
-                frame(plan["partidas"][:15],380)
-            existing = [p for p in data["partidas"] if p["planta"]=="PUC"]
-            if existing:
-                st.error(f"La versión 4 ya tiene {len(existing)} recepciones de Pucacaca. Se bloquea la importación para evitar doble conteo.")
-            if not plan["issues"] and not existing:
-                st.info("Para el Excel validado el 03/11/2026, se esperan 227 recepciones, 8 cargas y saldo de 1 221 480 HI.")
-                confirm=st.checkbox("Confirmo que este es el corte correcto y no duplica inventario existente")
-                if st.button("Importar el Excel a IT4_*",type="primary",disabled=not confirm):
-                    fresh=read_fresh()
-                    if any(p["planta"]=="PUC" for p in fresh["partidas"]):
-                        raise ValueError("Otra operación ya creó inventario de Pucacaca. No se importó.")
-                    # Escritura en varias hojas en una solicitud API; no sobrescribe nada.
-                    batch_write({"partidas":plan["partidas"],"movimientos":plan["movimientos"]})
-                    result(f"Excel importado: {len(plan['partidas'])} partidas y {len(plan['movimientos'])} movimientos (incluidos ingresos).")
-        except Exception as exc:
-            st.error(f"No se pudo procesar el Excel: {exc}")
+# ---------------- Excel operativo v5: stock, maestro y programación ----------------
+def norm(v):
+    return re.sub(r'\s+', ' ', ''.join(c for c in unicodedata.normalize('NFD', txt(v).upper()) if unicodedata.category(c) != 'Mn')).strip()
 
-    with t2:
-        st.markdown("**Migra las hojas `HI_PUC_Recepciones` y `HI_PUC_Movimientos` de la versión 3.1.**")
-        st.caption("Es la opción preferible si registraste operaciones posteriores a la elaboración del Excel.")
+
+def lot_parts(v):
+    """Año PR no equivale necesariamente al año de postura. Conserva sufijos."""
+    s = norm(source_id(v))
+    m = re.fullmatch(r'(?:(\d{4})\s*-\s*)?(\d+)(?:\s+([A-Z0-9 -]+))?', s)
+    if not m: return ('','','')
+    return (m[1] or '', str(int(m[2])), (m[3] or '').strip())
+
+
+def plant_code(v):
+    s=norm(v)
+    return next((p for p,n in PLANTAS.items() if p==s or re.search(r'\b'+norm(n)+r'\b',s)), '')
+
+
+def stable(prefix, *parts):
+    return prefix+'-'+uuid.uuid5(NS,json.dumps(parts,ensure_ascii=False,default=str)).hex[:24].upper()
+
+
+def valid_qty(v):
+    return number(v, -1)
+
+
+def read_stock_excel(blob):
+    rows=excel_xlsx_rows(blob,'Stock')
+    out, issues, declared, current_plant, cutoff = [], [], [], '', None
+    active=False
+    for r in rows:
+        a=norm(r.get('A')); f=r['_fila']
+        if 'FECHA ACTUALIZACION' in a:
+            cutoff=parse_date(epoch_excel(r.get('B'))) or cutoff; continue
+        if a.startswith('PI ') or a.startswith('PLANTA '):
+            current_plant=plant_code(a); active=False
+            if not current_plant: issues.append(f'Stock fila {f}: planta no reconocida ({a}).')
+            continue
+        if a=='LOTE':
+            if 'POSTURA' not in norm(r.get('B')) or 'CANTIDAD' not in norm(r.get('C')) or 'LLEGADA' not in norm(r.get('F')):
+                raise ValueError(f'Stock fila {f}: encabezados A/B/C/F inesperados.')
+            active=True; continue
+        if a.startswith('TOTAL'):
+            if valid_qty(r.get('C'))>=0: declared.append((current_plant,valid_qty(r.get('C'))))
+            continue
+        if not active: continue
+        if not any(txt(r.get(k)) for k in ('A','B','C','F')): continue
+        yr,base,suffix=lot_parts(r.get('A'))
+        posture=epoch_excel(r.get('B')); arrival=epoch_excel(r.get('F')); q=valid_qty(r.get('C'))
+        if not base or q<0 or not parse_date(posture) or not parse_date(arrival) or posture>arrival:
+            issues.append(f'Stock fila {f}: lote, cantidad o fechas inválidas.'); continue
+        out.append(dict(fila=f,planta=current_plant,lote=source_id(r.get('A')),base=base,sufijo=suffix,anio=yr,
+                        postura=posture,llegada=arrival,cantidad=q,observacion=txt(r.get('D'))))
+    if not out: issues.append('No se encontraron filas válidas en Stock.')
+    for p,q in declared:
+        if q!=sum(x['cantidad'] for x in out if x['planta']==p):
+            issues.append(f'Total Excel {p or "sin planta"} ({q}) no coincide con el detalle.')
+    return out,cutoff,issues
+
+
+def read_plan_excel(blob):
+    rows=excel_xlsx_rows(blob,'TD')
+    out,issues=[],[]; plant,day,lot,age,gen='', '', '', 0, ''; active=False
+    totals=[]; byday=defaultdict(int); grand=None
+    for r in rows:
+        f=r['_fila']; a=norm(r.get('A'))
+        if a=='PLANTA':
+            if 'LOTE' not in norm(r.get('C')) or 'POSTURA' not in norm(r.get('F')) or 'CARGA' not in norm(r.get('H')):
+                raise ValueError('TD: estructura A/B/C/F/H no reconocida.')
+            if txt(r.get('L')) and 'INCUBADORA' not in norm(r.get('L')): raise ValueError('TD: la columna L debe llamarse Incubadora.')
+            active=True; continue
+        if not active: continue
+        if a.startswith('TOTAL'):
+            grand=valid_qty(r.get('H')); plant=day=lot=''; continue
+        if a:
+            plant=plant_code(a); day=lot=''; age=0; gen=''
+            if not plant: issues.append(f'TD fila {f}: planta no reconocida ({a}).')
+        if txt(r.get('B')):
+            day=epoch_excel(r['B']); lot=''; age=0; gen=''
+        if txt(r.get('C')):
+            lot=source_id(r['C']); age=0; gen=''
+        if txt(r.get('D')): gen=txt(r['D'])
+        if txt(r.get('E')): age=number(r['E'])
+        if not txt(r.get('F')):
+            if txt(r.get('H')) and txt(r.get('B')): totals.append((plant,day,valid_qty(r['H'])))
+            elif txt(r.get('H')) and not a.startswith('TOTAL') and not a and not txt(r.get('C')):
+                issues.append(f'TD fila {f}: cantidad sin fecha de postura (revisar subtotal).')
+            continue
+        posture=epoch_excel(r['F']); q=valid_qty(r.get('H')); yr,base,suffix=lot_parts(lot)
+        if not plant or not base or not parse_date(day) or not parse_date(posture) or posture>day or q<=0:
+            issues.append(f'TD fila {f}: planta, lote, fecha o cantidad inválidos.'); continue
+        out.append(dict(fila=f,planta=plant,fecha_carga=day,lote=lot,base=base,sufijo=suffix,anio=yr,fecha_postura=posture,
+                        edad_repro=age,cantidad=q,incubadora=source_id(r.get('L')),genetica=gen))
+        byday[(plant,day)]+=q
+    for p,d,q in totals:
+        if q!=byday[(p,d)]: issues.append(f'TD: subtotal {p} {d} ({q}) distinto del detalle ({byday[(p,d)]}).')
+    if grand is not None and grand!=sum(x['cantidad'] for x in out): issues.append('TD: Total general no coincide con el detalle.')
+    if not out: issues.append('No se encontraron líneas de programación válidas.')
+    return out,issues
+
+
+def quality_index(blob):
+    """Solo A y AC; el XML guarda valores cacheados, no ejecuta BUSCARV."""
+    xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'; relns='http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    tag=lambda x:f'{{{xmlns}}}{x}'
+    candidates=defaultdict(set); found_header=False
+    with zipfile.ZipFile(io.BytesIO(blob)) as z:
+        wb=ET.fromstring(z.read('xl/workbook.xml')); rel=ET.fromstring(z.read('xl/_rels/workbook.xml.rels'))
+        targets={x.attrib['Id']:x.attrib['Target'] for x in rel}
+        sh=next((x for x in wb.iter(tag('sheet')) if x.get('name')=='BD'),None)
+        if sh is None: raise ValueError('Reproductoras Calidad: falta hoja BD.')
+        t=targets[sh.attrib[f'{{{relns}}}id']]; path=t.lstrip('/') if t.startswith('/') else 'xl/'+t
+        strings=[]
+        if 'xl/sharedStrings.xml' in z.namelist():
+            root=ET.fromstring(z.read('xl/sharedStrings.xml'))
+            strings=[''.join(n.text or '' for n in x.iter(tag('t'))) for x in root.findall(tag('si'))]
+        with z.open(path) as stream:
+            for _,el in ET.iterparse(stream,events=('end',)):
+                if el.tag!=tag('row'): continue
+                r={}
+                for c in el.findall(tag('c')):
+                    m=re.match(r'[A-Z]+',c.get('r','')); col=m[0] if m else ''
+                    if col not in ('A','AC'): continue
+                    v=c.find(tag('v')); raw=v.text if v is not None else ''
+                    if c.get('t')=='s' and raw: raw=strings[int(raw)]
+                    if c.get('t')=='inlineStr': raw=''.join(n.text or '' for n in c.iter(tag('t')))
+                    if c.get('t')=='e': raw=''
+                    r[col]=raw
+                if norm(r.get('A'))=='LOTE PR' and norm(r.get('AC'))=='GRANJA': found_header=True
+                if found_header:
+                    year,base,suffix=lot_parts(r.get('A')); farm=txt(r.get('AC'))
+                    if year and base and farm and not farm.startswith(('#','=')):
+                        candidates[base].add((f'{year}-{base}',farm))
+                el.clear()
+    if not found_header: raise ValueError('BD: no se localizaron los encabezados Lote PR (A) y Granja (AC).')
+    if not candidates: raise ValueError('BD: no hay parejas válidas lote/granja; guarda el archivo con fórmulas calculadas.')
+    return {k:sorted(v) for k,v in candidates.items()}
+
+
+@st.cache_data(show_spinner=False,max_entries=4)
+def cached_quality(blob): return quality_index(blob)
+
+
+@st.cache_data(show_spinner=False,max_entries=4)
+def local_quality(path, modified, size): return quality_index(Path(path).read_bytes())
+
+
+def quality_widget(key):
+    with st.expander('Maestro de granjas · Reproductoras Calidad',expanded=False):
+        st.caption('BD: A = Lote PR; AC = Granja. Se busca por número base, sin asumir el año de postura.')
+        upload=st.file_uploader('Maestro alternativo (si el servidor no accede a OneDrive)',type=['xlsx','xlsm'],key=key+'_master')
+        path=st.text_input('Ruta de archivo o carpeta en el equipo que ejecuta Streamlit',value=os.environ.get('INCUBA_QUALITY_PATH',str(QUALITY_DIR)),key=key+'_path')
         try:
-            plan=read_legacy_v31()
-            if plan is None:
-                st.info("No se encontraron ambas hojas HI_PUC_* de la versión anterior en este Google Sheets.")
-            elif not plan["partidas"]:
-                st.info("Las hojas de la versión anterior todavía no tienen recepciones.")
+            if upload:
+                index=cached_quality(upload.getvalue())
             else:
-                a,b,c,d=st.columns(4)
-                a.metric("Recepciones",len(plan["partidas"]))
-                b.metric("Movimientos",len(plan["movimientos"])-len(plan["partidas"]))
-                c.metric("Ingresos",fmt(plan["incoming"]))
-                d.metric("Saldo esperado",fmt(plan["balance"]))
-                for issue in plan["issues"][:20]: st.error(issue)
-                existing=[r for r in data["partidas"] if r["planta"]=="PUC"]
-                if existing:
-                    st.error(f"La versión regional ya tiene {len(existing)} recepciones Pucacaca. Se bloquea migrar nuevamente.")
-                elif not plan["issues"]:
-                    st.info("Los traslados antiguos, si los hay, conservarán su salida histórica sin inventar recepción en Tarapoto.")
-                    confirm=st.checkbox("Confirmo que versión 3.1 contiene toda la actividad de Pucacaca y será la única fuente de apertura",key="migrate_31_ok")
-                    if st.button("Migrar versión 3.1 a Regional 4.0",type="primary",disabled=not confirm):
+                p=Path(path)
+                if p.is_dir():
+                    options=[x for x in p.iterdir() if x.is_file() and x.stem.casefold()=='reproductoras calidad' and x.suffix.lower() in ('.xlsx','.xlsm')]
+                    if len(options)!=1: raise ValueError('No se encontró un único archivo Reproductoras Calidad.xlsx/.xlsm.')
+                    p=options[0]
+                stat=p.stat(); index=local_quality(str(p),stat.st_mtime_ns,stat.st_size)
+            st.success(f'Maestro disponible: {len(index)} números de lote.')
+            return index
+        except Exception as e:
+            st.warning(f'Maestro no disponible: {e}. Puedes subirlo aquí. No se inventará la granja.')
+            return {}
+
+
+def choose_quality(rows,index,key):
+    resolved={}
+    unique=sorted({(r['base'],r['anio']) for r in rows})
+    for base,year in unique:
+        opts=[(pr,farm) for pr,farm in index.get(base,[]) if not year or pr.startswith(year+'-')]
+        # mismo PR y granja repetidos en BD se deduplican; conflictos requieren selección.
+        if len(opts)==1: resolved[(base,year)]=opts[0]
+        elif opts:
+            choice=st.selectbox(f'Lote {year+"-" if year else ""}{base}: confirmar identidad PR/granja',[None,*opts],format_func=lambda v:'Sin resolver' if v is None else f'{v[0]} · {v[1]}',key=f'{key}_{base}_{year}')
+            resolved[(base,year)]=choice or ('','')
+        else: resolved[(base,year)]=(f'{year}-{base}' if year else '', '')
+    return resolved
+
+
+def stock_key(lot,posture):
+    _,base,suffix=lot_parts(lot)
+    return (base,suffix,txt(posture)[:10])
+
+
+def stock_compare(data,rows,plant,wh,cutoff):
+    source=defaultdict(int); system=defaultdict(int)
+    for r in rows:
+        if parse_date(r['llegada'])<=cutoff: source[stock_key(r['lote'],r['postura'])]+=r['cantidad']
+    for p in inventory(data,cutoff):
+        if p['planta']==plant and p['almacen']==wh: system[stock_key(p['lote'],p['fecha_postura'])]+=p['saldo']
+    return [{'Lote':' '.join(filter(None,k[:2])),'Postura':k[2],'Stock Excel':source[k],'Stock sistema':system[k],'Diferencia':source[k]-system[k]} for k in sorted(set(source)|set(system))]
+
+
+def opening_stock(data,rows,resolved,plant,wh,cutoff,document,operator,allow_unresolved):
+    if any(p['planta']==plant and p['almacen']==wh for p in data['partidas']): raise ValueError('Este almacén ya tiene historial: usar conciliación, no una nueva apertura.')
+    if cutoff>now().date(): raise ValueError('Fecha de corte futura.')
+    if not document.strip() or not operator.strip(): raise ValueError('Documento y responsable obligatorios.')
+    eligible=[r for r in rows if parse_date(r['llegada'])<=cutoff and r['cantidad']>0]
+    if not eligible: raise ValueError('No hay stock positivo con llegada al corte.')
+    parts,moves=[],[]
+    for r in eligible:
+        pr,farm=resolved.get((r['base'],r['anio']),('',''))
+        if not farm and not allow_unresolved: raise ValueError(f'Lote {r["lote"]}: granja sin resolver.')
+        pid=stable('PART','OPEN',plant,wh,cutoff.isoformat(),r['fila'],r['lote'],r['postura'],r['llegada'])
+        p=fields('partidas',dict(id_partida=pid,planta=plant,almacen=wh,lote=r['lote'],lote_pr=pr,granja=farm,procedencia=farm,
+            tipo_hi='OK',fecha_postura=r['postura'],fecha_ingreso=cutoff.isoformat(),fecha_llegada_original=r['llegada'],cantidad_inicial=r['cantidad'],
+            documento=document,responsable=operator,observacion=r['observacion'],origen='APERTURA STOCK',fila_excel=r['fila'],creado_en=stamp()))
+        m=make_mov(pid,p,'AJUSTE +',r['cantidad'],cutoff,document,operator,cause='Apertura de inventario',mid=stable('MOV',pid))
+        parts.append(p); moves.append(m)
+    return {'partidas':parts,'movimientos':moves}
+
+
+def reconciliation_groups(data,rows,resolved,plant,wh,cutoff,doc,operator,allow_unresolved):
+    """Ajuste explícito de foto física completa, nunca un ingreso acumulativo."""
+    if not doc.strip() or not operator.strip() or cutoff>now().date():
+        raise ValueError('Documento, responsable y fecha de corte válida son obligatorios.')
+    if not any(p['planta']==plant and p['almacen']==wh for p in data['partidas']):
+        raise ValueError('El almacén no tiene historial; usa apertura.')
+    relevant=[m for m in data['movimientos'] if m['planta']==plant and m['almacen']==wh]
+    if any((parse_date(m['fecha_movimiento']) or date.max)>cutoff for m in relevant):
+        raise ValueError('Hay movimientos posteriores al corte. Solo se permite comparar; no se puede ajustar un corte histórico.')
+    existing=[p for p in inventory(data,cutoff) if p['planta']==plant and p['almacen']==wh and p['saldo']!=0]
+    if any(p['saldo']<0 or p['tipo_hi']!='OK' for p in existing):
+        raise ValueError('Hay saldos negativos o clases distintas de OK. Conciliar manualmente por partida.')
+    snapshot=[r for r in rows if parse_date(r['llegada'])<=cutoff and r['cantidad']>0]
+    if not snapshot: raise ValueError('No hay filas positivas al corte; no se ajustará todo el inventario a cero automáticamente.')
+    target=defaultdict(list); current=defaultdict(list)
+    for r in snapshot: target[stock_key(r['lote'],r['postura'])].append(r)
+    for p in existing:
+        k=stock_key(p['lote'],p['fecha_postura'])
+        if not k[0]: raise ValueError('Hay partidas con formato de lote no reconocido. Ajuste manual requerido.')
+        current[k].append(p)
+    new_parts,moves=[],[]
+    op=stable('CONC',plant,wh,cutoff.isoformat(),doc.strip().upper())
+    require_unique(data,'movimientos','id_operacion',op)
+    for k in sorted(set(target)|set(current)):
+        rr,pp=target[k],current[k]
+        identities={resolved.get((r['base'],r['anio']),('',''))[0] for r in rr}
+        identities|={txt(p.get('lote_pr')) or (f'{lot_parts(p["lote"])[0]}-{k[0]}' if lot_parts(p['lote'])[0] else '') for p in pp}
+        if len(identities-{''})>1: raise ValueError(f'Lote {k[0]} {k[2]}: identidades PR incompatibles. Ajuste manual requerido.')
+        delta=sum(r['cantidad'] for r in rr)-sum(p['saldo'] for p in pp)
+        if delta>0:
+            r=rr[0]; pr,farm=resolved.get((r['base'],r['anio']),('',''))
+            if not farm and not allow_unresolved: raise ValueError(f'Lote {r["lote"]}: granja sin resolver.')
+            pid=stable('PART',op,*k); arrivals={x['llegada'] for x in rr}
+            p=fields('partidas',dict(id_partida=pid,planta=plant,almacen=wh,lote=r['lote'],lote_pr=pr,granja=farm,procedencia=farm,tipo_hi='OK',fecha_postura=r['postura'],fecha_ingreso=cutoff.isoformat(),fecha_llegada_original=next(iter(arrivals)) if len(arrivals)==1 else '',cantidad_inicial=delta,documento=doc,responsable=operator,origen='CONCILIACION STOCK',observacion='Diferencia positiva de foto física, no equivale a recepción documentada',creado_en=stamp()))
+            new_parts.append(p); moves.append(make_mov(op,p,'AJUSTE +',delta,cutoff,doc,operator,cause='Conciliación Excel',mid=stable('MOV',op,pid)))
+        elif delta<0:
+            left=-delta
+            for p in sorted(pp,key=lambda x:(x.get('fecha_llegada_original') or x['fecha_ingreso'],x['id_partida'])):
+                q=min(left,p['saldo'])
+                if q: moves.append(make_mov(op,p,'AJUSTE -',q,cutoff,doc,operator,cause='Conciliación Excel',obs='Diferencia negativa de foto física; no equivale a carga documentada',mid=stable('MOV',op,p['id_partida']))); left-=q
+                if not left: break
+    validation={**data,'partidas':data['partidas']+new_parts}
+    validate_deltas(validation,moves)
+    return {'partidas':new_parts,'movimientos':moves}
+
+
+def show_stock_import(data,scope):
+    header('Stock HI · importación Excel','Apertura por almacén y conciliación de cortes posteriores, sin duplicar recepciones.')
+    plant,wh=operation_scope(data,scope,'stock5')
+    upload=st.file_uploader('STOCK DE HI · hoja Stock',type=['xlsx','xlsm'],key='stock5_file')
+    index=quality_widget('stock5')
+    if not upload: return
+    try: allrows,declared,issues=read_stock_excel(upload.getvalue())
+    except Exception as e: st.error(str(e)); return
+    if issues: st.error('\n'.join(issues)); return
+    rows=[r for r in allrows if r['planta'] in ('',plant)]
+    if not rows: st.error('El archivo no contiene stock de la planta seleccionada.'); return
+    if any(not r['planta'] for r in rows): st.warning('Hay filas sin planta identificable; confirma que pertenecen al almacén seleccionado.')
+    resolved=choose_quality(rows,index,'stock5_q')
+    last=max(parse_date(r['llegada']) for r in rows)
+    cutoff=st.date_input('Fecha efectiva del corte',value=min(declared or last,now().date()),max_value=now().date(),key='stock5_cut')
+    excluded=[r for r in rows if parse_date(r['llegada'])>cutoff]
+    eligible=[r for r in rows if parse_date(r['llegada'])<=cutoff]
+    a,b,c=st.columns(3); a.metric('HI en Excel',fmt(sum(r['cantidad'] for r in rows))); b.metric('HI al corte',fmt(sum(r['cantidad'] for r in eligible))); c.metric('Llegadas posteriores',fmt(sum(r['cantidad'] for r in excluded)))
+    if excluded: st.warning(f'{len(excluded)} filas llegan después del corte; no se registrarán. Última llegada del archivo: {last}.')
+    preview=[{'Fila':r['fila'],'Lote':r['lote'],'Lote PR':resolved[(r['base'],r['anio'])][0],'Granja':resolved[(r['base'],r['anio'])][1] or 'Sin resolver','Postura':r['postura'],'Llegada':r['llegada'],'HI':r['cantidad'],'Incluido':parse_date(r['llegada'])<=cutoff} for r in rows]
+    frame(preview,390); csv_download('Descargar detalle validado',preview,'stock_validado.csv')
+    if any(p['planta']==plant and p['almacen']==wh for p in data['partidas']):
+        st.subheader('Conciliación: Excel frente al kardex')
+        st.caption('La comparación es por lote/sublote y postura; suma todas las clases. No altera saldos. Si los lotes PR de distinto año coinciden, revisar detalle antes de ajustar.')
+        compare=stock_compare(data,rows,plant,wh,cutoff)
+        frame(compare,380); csv_download('Descargar diferencias',compare,'conciliacion_stock.csv')
+        st.info('El almacén ya tiene historial. Las diferencias no se suman automáticamente ni se consideran cargas o recepciones reales.')
+        if any(r['Diferencia'] for r in compare):
+            with st.expander('Aplicar diferencias como ajustes documentados (opcional)'):
+                st.warning('Usa solo una foto física completa, después de registrar las operaciones reales del día. Los faltantes se ajustan por orden de llegada; el Excel no identifica la partida exacta.')
+                doc=st.text_input('Acta / documento único de conciliación',key='stock5_adj_doc')
+                operator=st.text_input('Responsable',value=st.session_state.get('operador',''),key='stock5_adj_resp')
+                allow=st.checkbox('Autorizo provisionalmente ajustes positivos sin granja resuelta',key='stock5_adj_allow')
+                sure=st.checkbox('Confirmo inventario físico completo del almacén al cierre, todos los HI son OK, no faltan líneas y autorizo ajustar diferencias sin crear cargas ficticias.',key='stock5_adj_ok')
+                if st.button('Aplicar diferencias al kardex',type='primary',disabled=not sure,key='stock5_adj_go'):
+                    try:
                         fresh=read_fresh()
-                        if any(r["planta"]=="PUC" for r in fresh["partidas"]):
-                            raise ValueError("Ya existe inventario de Pucacaca en Regional 4.0.")
-                        # Relee justo antes de guardar para evitar un corte desactualizado.
-                        latest=read_legacy_v31()
-                        if latest is None or latest["importacion_id"] != plan["importacion_id"]:
-                            raise ValueError("Los datos de la versión 3.1 cambiaron. Actualiza y revisa nuevamente.")
-                        batch_write({"partidas":latest["partidas"],"movimientos":latest["movimientos"]})
-                        result(f"Migración terminada: {len(latest['partidas'])} recepciones de Pucacaca.")
-        except Exception as exc:
-            st.error(f"No se pudo preparar la migración de versión 3.1: {exc}")
+                        if stock_compare(fresh,rows,plant,wh,cutoff)!=compare: raise ValueError('El stock cambió; revisa nuevamente las diferencias.')
+                        groups=reconciliation_groups(fresh,rows,resolved,plant,wh,cutoff,doc,operator,allow)
+                        if groups['movimientos']: batch_write(groups); result('Diferencias conciliadas mediante ajustes documentados.')
+                        else: st.info('No hay diferencias para registrar.')
+                    except Exception as e: st.error(str(e))
+        return
+    doc=st.text_input('Documento de apertura',value=upload.name,key='stock5_doc')
+    operator=st.text_input('Responsable',value=st.session_state.get('operador',''),key='stock5_resp')
+    missing=sum(1 for r in eligible if not resolved[(r['base'],r['anio'])][1])
+    allow=st.checkbox(f'Acepto provisionalmente {missing} filas sin granja identificada',key='stock5_missing') if missing else False
+    sure=st.checkbox('Confirmo que es el saldo físico al cierre indicado, sin duplicar movimientos y que todos los HI incluidos son clase OK (el Excel no informa clase).',key='stock5_ok')
+    if st.button('Registrar apertura de stock',type='primary',disabled=not sure or bool(missing and not allow),key='stock5_save'):
+        try:
+            fresh=read_fresh(); groups=opening_stock(fresh,rows,resolved,plant,wh,cutoff,doc,operator,allow)
+            batch_write(groups); result(f'Apertura registrada: {fmt(sum(p["cantidad_inicial"] for p in groups["partidas"]))} HI.')
+        except Exception as e: st.error(str(e))
+
+
+def latest_plans(data,scope='REG'):
+    versions={}
+    for r in data['planes']:
+        versions[(r['planta'],r['fecha_carga'])]=r['version']
+    return [r for r in data['planes'] if (scope=='REG' or r['planta']==scope) and r['version']==versions[(r['planta'],r['fecha_carga'])]]
+
+
+def executed(data):
+    d=defaultdict(int)
+    for m in data['movimientos']:
+        if m.get('id_plan') and m['tipo']=='CARGA': d[m['id_plan']]+=number(m['cantidad'])
+    return d
+
+
+def plan_matches(p,plan,include_sublots=False):
+    _,base,suffix=lot_parts(p['lote']); _,pb,ps=lot_parts(plan['lote'])
+    if not base or base!=pb or (suffix!=ps and not (include_sublots and not ps)): return False
+    if p['fecha_postura'][:10]!=plan['fecha_postura'][:10] or p['planta']!=plan['planta'] or p['tipo_hi']!='OK': return False
+    ppr=txt(p.get('lote_pr')); planpr=txt(plan.get('lote_pr'))
+    if not ppr:
+        y,b,_=lot_parts(p['lote']); ppr=f'{y}-{b}' if y else ''
+    if not planpr:
+        y,b,_=lot_parts(plan['lote']); planpr=f'{y}-{b}' if y else ''
+    return not planpr or ppr==planpr
+
+
+def allocate_preview(data,plans,wh=None,include_sublots=False):
+    """Simulación secuencial, no reserva. No reutiliza HI para varias líneas."""
+    used=defaultdict(int); out=[]; done=executed(data)
+    bydate={}
+    for r in sorted(plans,key=lambda x:(x['fecha_carga'],number(x.get('fila_excel')),x.get('id_plan',''))):
+        day=parse_date(r['fecha_carga']); pending=max(0,number(r['cantidad'])-done[r.get('id_plan','')]); need=pending
+        if day not in bydate: bydate[day]=inventory(data,min(day,now().date()))
+        options=[p for p in bydate[day] if (not wh or p['almacen']==wh) and plan_matches(p,r,include_sublots)]
+        # Si más de una identidad (o conocida y desconocida) no sugerir mezcla automática.
+        identities={txt(p.get('lote_pr')) or lot_parts(p['lote'])[0] or '?' for p in options if p['saldo']>0}
+        if len(identities)>1 and not r.get('lote_pr'): options=[]
+        for p in sorted(options,key=lambda x:(x.get('fecha_llegada_original') or x['fecha_ingreso'],x['id_partida'])):
+            free=max(0,p['saldo']-used[p['id_partida']]); q=min(need,free); used[p['id_partida']]+=q; need-=q
+            if not need: break
+        out.append({'Fecha carga':r['fecha_carga'],'Planta':PLANTAS[r['planta']],'Lote':r['lote'],'Postura':r['fecha_postura'],'Incubadora':r.get('incubadora') or 'Pendiente','Programado':number(r['cantidad']),'Real vinculado':done[r.get('id_plan','')],'Pendiente':pending,'Cubierto simulado':pending-need,'Faltante simulado':need})
+    return out
+
+
+def plan_groups(data,rows,resolved,filename,operator):
+    if not operator.strip(): raise ValueError('Indica responsable de programación.')
+    done=executed(data); grouped=defaultdict(list)
+    for r in rows: grouped[(r['planta'],r['fecha_carga'])].append(r)
+    output=[]
+    for (plant,day),items in grouped.items():
+        prepared=[]
+        for r in items:
+            pr,farm=resolved.get((r['base'],r['anio']),('',''))
+            prepared.append(dict(planta=plant,fecha_carga=day,lote=r['lote'],lote_pr=pr,granja=farm,fecha_postura=r['fecha_postura'],edad_repro=r['edad_repro'],cantidad=r['cantidad'],incubadora=r['incubadora'],fila_excel=r['fila']))
+        signature=stable('VER',plant,day,sorted([json.dumps({k:v for k,v in x.items() if k!='fila_excel'},sort_keys=True,ensure_ascii=False) for x in prepared]))
+        old=[p for p in latest_plans(data,plant) if p['fecha_carga']==day]
+        if old and (old[0]['version']==signature or old[0]['version'].startswith(signature+'-')): continue
+        if any(done[p['id_plan']] for p in data['planes'] if p['planta']==plant and p['fecha_carga']==day):
+            raise ValueError(f'{PLANTAS[plant]} {day}: ya hay ejecución vinculada. No se reemplaza la programación.')
+        # Si vuelve una versión antigua, nuevo ID de versión, conservando huella para idempotencia del último estado.
+        version=signature
+        if any(p['version']==version for p in data['planes']): version=signature+'-'+uuid.uuid4().hex[:8]
+        for i,r in enumerate(prepared):
+            output.append(fields('planes',{**r,'id_plan':stable('PLAN',version,i),'version':version,'archivo':filename,'responsable':operator,'creado_en':stamp()}))
+    return output
+
+
+def execution_rows(data,plan_id,plant,wh,machine,actual,qty,doc,operator,include_sublots=False):
+    if not doc.strip() or not operator.strip() or actual>now().date() or qty<=0: raise ValueError('Cantidad, fecha real, documento y responsable válidos obligatorios.')
+    plan=next((p for p in latest_plans(data,plant) if p['id_plan']==plan_id),None)
+    if not plan: raise ValueError('La programación cambió: actualiza antes de ejecutar.')
+    if qty>number(plan['cantidad'])-executed(data)[plan_id]: raise ValueError('La cantidad real excede lo pendiente programado.')
+    mach=next((m for m in active_machines(data,plant) if m['id_maquina']==machine),None)
+    if not mach: raise ValueError('Incubadora no configurada para la planta.')
+    if plan['incubadora'] and norm(plan['incubadora']) not in (norm(mach['nombre']),norm(machine)):
+        raise ValueError('La incubadora no coincide con la asignación de Planeamiento.')
+    if any(m.get('id_plan')==plan_id and norm(m['documento'])==norm(doc) and m['fecha_movimiento']==actual.isoformat() for m in data['movimientos']):
+        raise ValueError('Ya se registró este documento y fecha para la línea de programación.')
+    options=[p for p in asof_options(data,plant,wh,actual,'OK') if plan_matches(p,plan,include_sublots)]
+    ids={txt(p.get('lote_pr')) or lot_parts(p['lote'])[0] or '?' for p in options}
+    if len(ids)>1 and not plan.get('lote_pr'): raise ValueError('Hay varios años/identidades PR; usa la carga manual documentada sin mezclar lotes.')
+    op=stable('CARGA',plan_id,doc.strip().upper(),actual.isoformat()); moves=[]; remaining=qty
+    for p in sorted(options,key=lambda x:(x.get('fecha_llegada_original') or x['fecha_ingreso'],x['id_partida'])):
+        take=min(remaining,p['saldo'])
+        if take:
+            m=make_mov(op,p,'CARGA',take,actual,doc,operator,machine=machine,obs=f'Programación {plan_id}',mid=stable('MOV',op,p['id_partida']))
+            m['id_plan']=plan_id; moves.append(m); remaining-=take
+        if not remaining: break
+    if remaining: raise ValueError(f'Stock compatible insuficiente: faltan {fmt(remaining)} HI. No se guardó ninguna salida.')
+    validate_deltas(data,moves); return moves
+
+
+def show_planning(data,scope):
+    header('Programación y ejecución','Importa Planeamiento, valida cobertura y confirma solamente las cargas reales.')
+    mode=st.radio('Proceso',['Importar programación','Seguimiento y carga real'],horizontal=True,key='plan5_mode')
+    if mode=='Importar programación':
+        upload=st.file_uploader('PROGRAMACIÓN CARGA H.I. · hoja TD',type=['xlsx','xlsm'],key='plan5_file')
+        index=quality_widget('plan5')
+        if not upload: return
+        try: allrows,issues=read_plan_excel(upload.getvalue())
+        except Exception as e: st.error(str(e)); return
+        if issues: st.error('\n'.join(issues)); return
+        rows=[r for r in allrows if scope=='REG' or r['planta']==scope]
+        if not rows: st.warning('No hay programación para esta planta.'); return
+        dates=sorted({r['fecha_carga'] for r in rows}); chosen=st.multiselect('Fechas completas a importar',dates,default=dates,key='plan5_days')
+        rows=[r for r in rows if r['fecha_carga'] in chosen]
+        if not rows: return
+        resolved=choose_quality(rows,index,'plan5_q')
+        preview=[{**r,'lote_pr':resolved[(r['base'],r['anio'])][0],'granja':resolved[(r['base'],r['anio'])][1]} for r in rows]
+        a,b,c=st.columns(3); a.metric('HI programados',fmt(sum(r['cantidad'] for r in rows))); b.metric('Líneas',len(rows)); c.metric('Sin incubadora',sum(not r['incubadora'] for r in rows))
+        frame([{k:v for k,v in r.items() if k not in ('base','sufijo','anio')} for r in preview],390)
+        if any(not r['incubadora'] for r in rows): st.info('L vacía: la incubadora queda pendiente hasta confirmar la carga real. No se deducirá del archivo.')
+        operator=st.text_input('Responsable de importación',value=st.session_state.get('operador',''),key='plan5_resp')
+        sure=st.checkbox('Confirmo que el archivo contiene la programación completa para las plantas y fechas elegidas; reemplaza la versión anterior de esos días si aún no hay ejecución.',key='plan5_sure')
+        if st.button('Guardar programación (sin descontar stock)',type='primary',disabled=not sure,key='plan5_save'):
+            try:
+                fresh=read_fresh(); records=plan_groups(fresh,rows,resolved,upload.name,operator)
+                if not records: st.info('La programación vigente ya coincide con estos datos. No se duplicó.')
+                else: batch_write({'planes':records}); result(f'Programación guardada: {len(records)} líneas nuevas.')
+            except Exception as e: st.error(str(e))
+        return
+    plans=latest_plans(data,scope)
+    if not plans: st.info('Importa una programación primero.'); return
+    all_dates=sorted({p['fecha_carga'] for p in plans}); chosen=st.multiselect('Fechas programadas',all_dates,default=all_dates[-7:],key='plan5_filter')
+    selected=[p for p in plans if p['fecha_carga'] in chosen]
+    sub=st.checkbox('Permitir que un lote base use sus sublotes (solo si la operación lo autoriza)',key='plan5_sub')
+    table=allocate_preview(data,selected,include_sublots=sub)
+    a,b,c,d=st.columns(4); a.metric('Programado',fmt(sum(r['Programado'] for r in table))); b.metric('Real vinculado',fmt(sum(r['Real vinculado'] for r in table))); c.metric('Pendiente',fmt(sum(r['Pendiente'] for r in table))); d.metric('Faltante simulado',fmt(sum(r['Faltante simulado'] for r in table)))
+    frame(table,380); csv_download('Descargar seguimiento',table,'programacion_seguimiento.csv')
+    st.caption('Cobertura estimada por lote y postura, sin contar dos veces el mismo stock. Fechas pasadas usan saldo al cierre de ese día; futuras usan saldo actual, sin proyectar recepciones. No es reserva. Cargas manuales no se vinculan automáticamente.')
+    done=executed(data); pending=[p for p in selected if number(p['cantidad'])>done[p['id_plan']]]
+    if not pending: return
+    st.subheader('Confirmar carga real')
+    mapping={p['id_plan']:p for p in pending}
+    pid=st.selectbox('Línea programada',list(mapping),format_func=lambda k:f'{mapping[k]["fecha_carga"]} · {PLANTAS[mapping[k]["planta"]]} · Lote {mapping[k]["lote"]} · {mapping[k]["fecha_postura"]} · {fmt(number(mapping[k]["cantidad"])-done[k])} HI · fila {mapping[k]["fila_excel"]}',key='plan5_line')
+    p=mapping[pid]; plant=p['planta']; warehouses=plant_warehouses(data,plant); machines=active_machines(data,plant)
+    if p['incubadora']: machines=[m for m in machines if norm(p['incubadora']) in (norm(m['nombre']),norm(m['id_maquina']))]
+    if not warehouses or not machines: st.warning('Configura el almacén y la incubadora real (si L está llena, debe coincidir exactamente con código o nombre) en Catálogos.'); return
+    wh=st.selectbox('Almacén de salida',[w['id_almacen'] for w in warehouses],key='plan5_wh_'+pid)
+    machine=st.selectbox('Incubadora real',[m['id_maquina'] for m in machines],format_func=lambda k:next(m['nombre'] for m in machines if m['id_maquina']==k),key='plan5_machine_'+pid)
+    actual=st.date_input('Fecha real de carga',value=min(now().date(),parse_date(p['fecha_carga'])),max_value=now().date(),key='plan5_actual_'+pid)
+    available=[r for r in asof_options(data,plant,wh,actual,'OK') if plan_matches(r,p,sub)]
+    frame([{'Partida':r['id_partida'],'Lote':r['lote'],'Lote PR':r.get('lote_pr'),'Granja':r.get('granja'),'Postura':r['fecha_postura'],'Llegada':r.get('fecha_llegada_original') or r['fecha_ingreso'],'Disponible':r['saldo']} for r in available],230)
+    cap=number(p['cantidad'])-done[pid]; qty=st.number_input('HI realmente cargados',min_value=1,max_value=int(cap),value=int(cap),step=1,key='plan5_qty_'+pid)
+    doc=st.text_input('Orden/acta real (única para cada ejecución de esta línea)',key='plan5_real_doc_'+pid); operator=st.text_input('Responsable de carga',value=st.session_state.get('operador',''),key='plan5_real_resp_'+pid)
+    sure=st.checkbox('Confirmo que esta cantidad fue realmente cargada y autorizo consumir las partidas compatibles en orden de llegada.',key='plan5_real_sure_'+pid)
+    if st.button('Confirmar carga y descontar HI',type='primary',disabled=not sure,key='plan5_real_save_'+pid):
+        try:
+            fresh=read_fresh(); moves=execution_rows(fresh,pid,plant,wh,machine,actual,int(qty),doc,operator,sub)
+            batch_write({'movimientos':moves}); result(f'Carga real confirmada: {fmt(qty)} HI en {machine}.')
+        except Exception as e: st.error(str(e))
+
+
+def show_migration(data):
+    header('Migración de IT4 a IT5','Copia histórica opcional; no modifica ni elimina hojas anteriores.')
+    if any(data[k] for k in ('partidas','movimientos','planes','transferencias','lineas','confirmaciones','conteos')):
+        st.warning('Ya existe actividad en IT5. Se bloquea la migración para evitar duplicados.'); return
+    try:
+        book=workbook(); names={w.title for w in book.worksheets()}; missing=[name for name,_ in LEGACY.values() if name not in names]
+        if missing: st.info('No están todas las hojas IT4: '+', '.join(missing)+'. No se migrará un historial parcial.'); return
+        old={}
+        for (kind,(name,cols)),values in zip(LEGACY.items(),batch_values([name for name,_ in LEGACY.values()],book=book)):
+            if not values or values[0]!=cols: raise ValueError(f'Encabezados históricos incompatibles: {name}')
+            old[kind]=[fields(kind,dict(zip(cols,(r+['']*len(cols))[:len(cols)]))) for r in values[1:] if any(txt(v) for v in r)]
+        frame([{'Tabla':k,'Registros':len(v)} for k,v in old.items()],350)
+        check={**blank(),**old}; issues=audit_issues(check)
+        if issues: frame(issues,300)
+        if any(x['Severidad']=='CRÍTICA' for x in issues): st.error('Corrige las incidencias críticas antes de migrar.'); return
+        sure=st.checkbox('Confirmo que IT4 es mi única fuente histórica y dejaré de escribir en esa versión.',key='migrate5_ok')
+        if st.button('Copiar historial a IT5',type='primary',disabled=not sure,key='migrate5_go'):
+            fresh=read_fresh()
+            if any(fresh[k] for k in ('partidas','movimientos','planes','transferencias','lineas','confirmaciones','conteos')): raise ValueError('IT5 cambió; se canceló la migración.')
+            groups={}
+            for k,rows in old.items():
+                key=TABLAS[k][1][0]; existing={txt(x[key]):x for x in fresh[k]}
+                if len({txt(x[key]) for x in rows})!=len(rows): raise ValueError(f'IDs repetidos en {k}; se canceló la migración.')
+                groups[k]=[r for r in rows if txt(r[key]) not in existing]
+            batch_write(groups); result('Historial IT4 copiado a IT5. Verifica saldos, máquinas y catálogos antes de retirar las hojas viejas.')
+    except Exception as e: st.error(str(e))
 
 
 def main():
     with st.sidebar:
         st.markdown("### 🥚 IncubaTrack")
-        st.caption("REGIONAL 4.1 · DON POLLO")
+        st.caption("REGIONAL 5.0 · DON POLLO")
         st.divider()
         scope=st.selectbox("Ámbito de visualización",["REG",*PLANTAS],
                format_func=lambda c:"Todas las plantas" if c=="REG" else PLANTAS[c])
         st.text_input("Responsable de operaciones",key="operador",placeholder="Nombre y apellido")
         st.divider()
-        pages=["Centro de control","Existencias","Recepciones HI","Cargas por incubadora",
+        pages=["Centro de control","Stock HI · Excel","Programación y ejecución","Existencias","Recepciones HI","Cargas manuales",
                "Transferencias","Bajas y ajustes","Conciliación física","Trazabilidad","Kardex / Auditoría",
-               "Catálogos y reglas","Importación histórica"]
+               "Catálogos y reglas","Migrar versión 4"]
         page=st.radio("Navegación",pages,label_visibility="collapsed")
         st.divider()
         st.caption("Fuente: Google Sheets centralizado")
@@ -1385,15 +1814,17 @@ def main():
     if page=="Centro de control": show_dashboard(data,scope)
     elif page=="Existencias": show_inventory(data,scope)
     elif page=="Recepciones HI": show_receipts(data,scope)
-    elif page=="Cargas por incubadora": show_loads(data,scope)
+    elif page=="Cargas manuales": show_loads(data,scope)
+    elif page=="Stock HI · Excel": show_stock_import(data,scope)
+    elif page=="Programación y ejecución": show_planning(data,scope)
     elif page=="Transferencias": show_transfers(data,scope)
     elif page=="Bajas y ajustes": show_adjustment(data,scope)
     elif page=="Conciliación física": show_count(data,scope)
     elif page=="Trazabilidad": show_trace(data,scope)
     elif page=="Kardex / Auditoría": show_audit(data,scope)
     elif page=="Catálogos y reglas": show_catalogs(data,scope)
-    elif page=="Importación histórica": show_import(data)
-    st.caption("Control de Gestión · IncubaTrack Regional 4.1 | Google Sheets. Uso piloto: evitar operaciones simultáneas sobre las mismas partidas.")
+    elif page=="Migrar versión 4": show_migration(data)
+    st.caption("Control de Gestión · IncubaTrack Regional 5.0 | Google Sheets. Uso piloto: evitar operaciones simultáneas sobre las mismas partidas.")
 
 
 if __name__=="__main__":
