@@ -936,6 +936,185 @@ def chosen_lines(data, plant, wh, code):
             for _, row in edited.iterrows() if number(row["A utilizar"]) > 0]
 
 
+
+def display_date_short(v):
+    d = parse_date(v)
+    return d.strftime('%d/%m/%Y') if d else txt(v)[:10]
+
+
+# Smart Loading: el borrador es independiente de los widgets y de los filtros.
+def loading_options(data, plant, wh, fecha):
+    rows=asof_options(data,plant,wh,fecha)
+    return sorted(rows,key=lambda r:(storage_days(r.get('fecha_postura'),fecha) is None,
+        -(storage_days(r.get('fecha_postura'),fecha) or 0),txt(r['lote']),txt(r['id_partida'])))
+
+
+def loading_filter(rows, query, state, fecha):
+    q=norm(query)
+    return [r for r in rows if (not q or q in norm(r['lote']) or q in norm(r.get('granja')))
+        and (state=='Todos' or storage_level(storage_days(r.get('fecha_postura'),fecha))==state)]
+
+
+def loading_draft(ctx):
+    # Separar explícitamente por planta, almacén, máquina, fecha y operación.
+    epoch=st.session_state.get('confirm_epoch',0)
+    if st.session_state.get('loading_epoch')!=epoch:
+        st.session_state['loading_epoch']=epoch
+        st.session_state['loading_drafts']={}
+    return st.session_state.setdefault('loading_drafts',{}).setdefault(ctx,{})
+
+
+def loading_set(ctx,rid,qty,widget=None):
+    loading_draft(ctx)[rid]=int(qty)
+    if widget: st.session_state[widget]=int(qty)
+
+
+def loading_remove(ctx,rid,widget=None):
+    loading_draft(ctx).pop(rid,None)
+    if widget: st.session_state.pop(widget,None)
+
+
+def loading_clear(ctx):
+    for rid in list(loading_draft(ctx)):
+        loading_remove(ctx,rid)
+
+
+def loading_qty_changed(ctx,rid,key):
+    loading_set(ctx,rid,st.session_state[key])
+
+
+def loading_summary(draft,lookup,fecha):
+    total=sum(int(q) for q in draft.values() if q>0)
+    ages=defaultdict(int); day_sum=day_volume=age_sum=age_volume=0
+    for rid,q in draft.items():
+        if q<=0: continue
+        r=lookup.get(rid,{})
+        days=storage_days(r.get('fecha_postura'),fecha)
+        age=number(r.get('edad_repro'))
+        ages[storage_level(days)]+=q
+        if days is not None: day_sum+=q*days; day_volume+=q
+        if age>0: age_sum+=q*age; age_volume+=q
+    return dict(total=total,cajas=total/HI_CAJA,days=day_sum/day_volume if day_volume else None,
+        age=age_sum/age_volume if age_volume else None,day_volume=day_volume,age_volume=age_volume,levels=ages)
+
+
+def loading_lines(draft,lookup,fecha=None):
+    lines=[]; issues=[]
+    for rid,q in draft.items():
+        r=lookup.get(rid)
+        if not r: issues.append('Una partida seleccionada ya no tiene saldo a la fecha de carga. Retírala.'); continue
+        if fecha is not None and storage_days(r.get('fecha_postura'),fecha) is None:
+            issues.append(f"Lote {r['lote']}: fecha de postura inválida para este corte. Revisa la partida."); continue
+        if q<=0 or q>number(r['saldo']):
+            issues.append(f"Lote {r['lote']} · {display_date_short(r['fecha_postura'])}: indica entre 1 y {fmt(r['saldo'])} HI.")
+            continue
+        lines.append({'id_partida':rid,'cantidad':int(q),'disponible':number(r['saldo'])})
+    return lines,issues
+
+
+def loading_row(r,fecha,duplicate=False):
+    esc=lambda x:html.escape(txt(x))
+    days=storage_days(r.get('fecha_postura'),fecha); level=storage_level(days)
+    tone={'Óptimo':'#094780','Aceptable':'#487da5','Intermedio':'#a75b0b','Crítico':'#b42332','Sin datos':'#667788'}[level]
+    age=number(r.get('edad_repro'))
+    # Solo mostrar datos de recepción adicionales cuando ayudan a distinguir partidas.
+    extra=''
+    if duplicate or r.get('tipo_hi') not in ('OK',''):
+        extra='<small class="sl-detail">'+esc(' · '.join(x for x in (txt(r.get('tipo_hi')),display_date_short(r.get('fecha_ingreso')),txt(r.get('documento')),txt(r.get('id_partida'))[-8:] if duplicate else '') if x))+'</small>'
+    return (f'<div class="sl-row"><div class="sl-lot"><b>{esc(r["lote"])}</b><small>{esc(r.get("granja") or "Sin identificar")}</small>{extra}</div>'
+        f'<div><span class="sl-mobile-label">F. postura</span>{esc(display_date_short(r.get("fecha_postura")))}</div>'
+        f'<div><span class="sl-mobile-label">Edad repro.</span>{age if age>0 else "—"}</div>'
+        f'<div><span class="sl-mobile-label">Días alm.</span><b style="color:{tone}">{days if days is not None else "—"}</b><small style="color:{tone}">{level}</small></div>'
+        f'<div class="sl-stock"><span class="sl-mobile-label">Disponible HI</span><b>{fmt(r["saldo"])}</b><small>{r["saldo"]/HI_CAJA:,.2f} cajas</small></div></div>')
+
+
+def loading_summary_markup(summary,plant_stock,valid):
+    total=summary['total']; days=summary['days']; age=summary['age']
+    avg=lambda n:f'{n:.1f}' if n is not None else '—'
+    dnote=f'{summary["day_volume"]/total:.0%} con postura válida' if total and summary['day_volume']<total else ''
+    anote=f'{summary["age_volume"]/total:.0%} con edad válida' if total and summary['age_volume']<total else ''
+    colors={'Óptimo':'#094780','Aceptable':'#80a9cd','Intermedio':'#ed701b','Crítico':'#b42332','Sin datos':'#94a3b8'}
+    bars=''.join(f'<i style="width:{q/total*100:.6f}%;background:{colors[k]}"></i>' for k,q in summary['levels'].items() if total and q)
+    note=' · '.join(f'{k}: {fmt(summary["levels"][k])}' for k in colors if summary['levels'].get(k))
+    composition=(f'<div class="sl-composition"><div class="sl-track" aria-label="Composición por antigüedad">{bars}</div><small>{html.escape(note)} HI</small></div>' if bars else '')
+    return (f'<div class="sl-summary"><small>Total de la carga</small><strong>{fmt(total)} <em>HI</em></strong>'
+        f'<div class="sl-summary-grid"><div><small>Cajas equivalentes</small><b>{summary["cajas"]:,.2f}</b></div>'
+        f'<div><small>Días alm. ponderados</small><b>{avg(days)}</b><small>{dnote}</small></div>'
+        f'<div><small>Edad repro. ponderada</small><b>{avg(age)} sem.</b><small>{anote}</small></div>'
+        f'<div><small>Saldo de planta al corte*</small><b>{fmt(plant_stock-total) if valid else "—"}</b></div></div></div>'
+        +composition+'<div class="sl-foot">* Saldo simulado después de cargar; no es una reserva.</div>')
+
+
+def manual_load_lines(data, plant, wh, fecha, mid):
+    ctx=context_key('loading_context',plant,wh,fecha.isoformat(),mid,st.session_state.get('confirm_epoch',0))
+    draft=loading_draft(ctx)
+    opts=loading_options(data,plant,wh,fecha)
+    lookup={r['id_partida']:r for r in opts}
+    duplicates=Counter((txt(r['lote']),txt(r['fecha_postura'])[:10]) for r in opts)
+    summary=loading_summary(draft,lookup,fecha)
+    # En móvil el resumen corto se mantiene visible arriba de la lista.
+    st.markdown(f'<div class="sl-mobile-total"><span>Carga en preparación · {len(draft)} partidas</span><b>{fmt(summary["total"])} HI · {summary["cajas"]:,.2f} cajas</b></div>',unsafe_allow_html=True)
+    left,right=st.columns([1.65,1],gap='medium')
+    with left:
+        st.markdown(f'<div class="sl-heading"><span class="sl-icon">{home_icon56("stock")}</span><div><b>Inventario disponible</b><small>Más antiguos primero · {len(opts)} partidas al corte</small></div></div>',unsafe_allow_html=True)
+        q=st.text_input('Buscar lote o granja',placeholder='Ej. 239',key=context_key('loading_search',plant,wh))
+        state=st.selectbox('Antigüedad',['Todos','Óptimo','Aceptable','Intermedio','Crítico','Sin datos'],key=context_key('loading_filter',plant,wh))
+        rows=loading_filter(opts,q,state,fecha)
+        if not rows: st.info('No hay partidas con saldo que coincidan con los filtros a esta fecha.')
+        else:
+            page_size=7
+            pages=(len(rows)+page_size-1)//page_size
+            page=st.selectbox('Página',list(range(1,pages+1)),format_func=lambda x:f'{x} de {pages} · {len(rows)} partidas',key=context_key('loading_page',ctx,q,state,pages)) if pages>1 else 1
+            if not mobile_device():
+                table_head,action_head=st.columns([5,1.15],gap='small')
+                with table_head: st.markdown('<div class="sl-table-head"><span>Lote / Granja</span><span>F. postura</span><span>Edad</span><span>Días alm.</span><span>Disponible HI</span></div>',unsafe_allow_html=True)
+                with action_head: st.markdown('<div class="sl-action-head">Acción</div>',unsafe_allow_html=True)
+            for r in rows[(page-1)*page_size:page*page_size]:
+                rid=r['id_partida']; chosen=rid in draft
+                with st.container(border=True):
+                    info,action=st.columns([5,1.15],gap='small')
+                    with info: st.markdown(loading_row(r,fecha,duplicates[(txt(r['lote']),txt(r['fecha_postura'])[:10])]>1),unsafe_allow_html=True)
+                    with action: st.button('✓ Agregado' if chosen else '＋ Agregar',key=context_key('loading_add',ctx,rid),disabled=chosen,
+                        on_click=loading_set,args=(ctx,rid,number(r['saldo'])),use_container_width=True)
+            st.caption('La selección no cambia al buscar, filtrar o pasar de página. Agregar propone todo el saldo; ajusta la cantidad antes de confirmar.')
+    with right:
+        st.markdown(f'<div class="sl-heading"><span class="sl-icon">{home_icon56("confirm")}</span><div><b>Carga en preparación</b><small>{html.escape(mid)} · {len(draft)} partidas</small></div></div>',unsafe_allow_html=True)
+        if not draft: st.info('Agrega partidas desde el inventario para preparar la carga.')
+        else:
+            st.button('Vaciar selección',key=context_key('loading_clear',ctx),on_click=loading_clear,args=(ctx,),use_container_width=True)
+            for rid,old_qty in list(draft.items()):
+                r=lookup.get(rid)
+                cap=number(r['saldo']) if r else 0
+                upper=max(cap,int(old_qty))
+                widget=context_key('loading_qty',ctx,rid,cap,upper)
+                with st.container(border=True):
+                    if r is None:
+                        st.warning('Partida sin saldo disponible a este corte. Retírala antes de confirmar.')
+                        st.button('Retirar partida',key=context_key('loading_remove',ctx,rid),on_click=loading_remove,args=(ctx,rid,widget),use_container_width=True)
+                        continue
+                    st.markdown(loading_row(r,fecha,duplicates[(txt(r['lote']),txt(r['fecha_postura'])[:10])]>1).replace('sl-row','sl-row sl-cart-row',1),unsafe_allow_html=True)
+                    if widget not in st.session_state: st.session_state[widget]=int(old_qty)
+                    # Si el saldo disminuye, conservar la cantidad ingresada y bloquear la carga.
+                    qty=st.number_input('HI a cargar',min_value=0,max_value=upper,step=1,key=widget,on_change=loading_qty_changed,args=(ctx,rid,widget))
+                    if qty!=draft[rid]:
+                        loading_set(ctx,rid,qty)
+                    if qty>cap: st.error(f'El saldo cambió. Disponible: {fmt(cap)} HI.')
+                    actions=st.columns(2,gap='small')
+                    actions[0].button('Usar todo',key=context_key('loading_all',ctx,rid),on_click=loading_set,args=(ctx,rid,cap,widget),use_container_width=True)
+                    actions[1].button('Retirar',key=context_key('loading_remove',ctx,rid),on_click=loading_remove,args=(ctx,rid,widget),use_container_width=True)
+                    st.caption(f'{qty/HI_CAJA:,.2f} cajas · Saldo de partida: {fmt(cap-qty)} HI')
+        lines,issues=loading_lines(draft,lookup,fecha)
+        summary=loading_summary(draft,lookup,fecha)
+        stock=sum(r['saldo'] for r in inventory(data,fecha) if r['planta']==plant)
+        st.markdown(loading_summary_markup(summary,stock,not issues),unsafe_allow_html=True)
+        if issues:
+            for issue in dict.fromkeys(issues): st.warning(issue)
+        elif lines: st.caption('Cantidades dentro del saldo al corte. Se revalidará antes de guardar.')
+        if summary['levels'].get('Crítico') or summary['levels'].get('Intermedio'):
+            st.caption('Atención: la carga incluye HI de 10 días o más. Coordina su evaluación; no bloquea el registro.')
+        return [] if issues else lines
+
+
 def validate_lines(lines):
     if not lines:
         raise ValueError("Selecciona al menos una cantidad mayor a cero.")
@@ -1461,6 +1640,21 @@ button:focus-visible, input:focus-visible, [role="combobox"]:focus-visible {outl
 .smart-weighted strong,.smart-projection strong{font-size:1.35rem;font-weight:720;letter-spacing:-.035em;font-variant-numeric:tabular-nums;}
 .smart-weighted small,.smart-projection small{color:var(--dp-muted);font-size:.76rem;line-height:1.4;}
 .smart-projection b{font-size:.83rem;}.smart-projection .smart-pro-alert{color:#946200;font-weight:650;}
+/* Smart Pro manual load */
+[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"]:has(input[aria-label="HI a cargar"]) {border-color:rgba(9,71,128,.16)!important;box-shadow:0 2px 10px rgba(9,71,128,.04);}
+[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"]:has(input[aria-label="HI a cargar"]) [data-testid="stCaptionContainer"] {color:var(--dp-muted);}
+/* Smart Loading — exclusivamente la preparación manual. */
+.sl-heading{display:flex;align-items:center;gap:12px;padding:3px 0 8px;color:var(--dp-blue);min-width:0;}
+.sl-heading b{font-size:1.04rem;line-height:1.3;display:block;}.sl-heading small{display:block;color:var(--dp-muted);font-size:.77rem;margin-top:4px;}
+.sl-icon{width:40px;height:40px;border-radius:11px;background:var(--dp-soft);display:grid;place-items:center;flex:none;}.sl-icon svg{width:22px;height:22px;}
+.sl-row,.sl-table-head{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1.12fr) minmax(0,.65fr) minmax(0,.95fr) minmax(0,1.12fr);align-items:center;gap:9px;color:var(--dp-blue);min-width:0;}
+.sl-table-head,.sl-action-head{font-size:.71rem;font-weight:650;color:var(--dp-muted);padding:5px 0;line-height:1.3;}.sl-action-head{text-align:center;}
+.sl-row{font-size:.79rem;line-height:1.4;}.sl-row>div{min-width:0;overflow-wrap:anywhere;}.sl-row b{font-weight:690;}.sl-row small{display:block;color:var(--dp-muted);font-size:.69rem;line-height:1.35;margin-top:3px;}.sl-stock{text-align:right;font-variant-numeric:tabular-nums;}.sl-row .sl-detail{font-size:.65rem;}.sl-mobile-label{display:none;}
+.sl-cart-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,.65fr);gap:8px;}.sl-cart-row .sl-lot{grid-column:1/-1;}.sl-cart-row .sl-stock{grid-column:1/-1;text-align:left;border-top:1px solid var(--dp-line);padding-top:6px;}.sl-cart-row .sl-mobile-label{display:block;font-size:.68rem;color:var(--dp-muted);margin-bottom:3px;}
+.sl-summary{background:#094780;color:white;border-radius:14px;padding:19px;min-width:0;}.sl-summary>small{font-size:.8rem;display:block;}.sl-summary>strong{font-size:clamp(1.7rem,3vw,2.25rem);display:block;line-height:1.2;margin:6px 0 15px;letter-spacing:-.035em;overflow-wrap:anywhere;}.sl-summary em{font-style:normal;font-size:.9rem;}.sl-summary-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px;border-top:1px solid #ffffff35;padding-top:12px;}.sl-summary-grid small{display:block;font-size:.71rem;line-height:1.4;color:#fff;}.sl-summary-grid b{display:block;font-size:1rem;margin:3px 0;overflow-wrap:anywhere;}.sl-composition{padding:10px 0;color:var(--dp-blue);}.sl-track{display:flex;height:8px;border-radius:5px;background:var(--dp-soft);overflow:hidden;margin-bottom:6px;}.sl-track i{display:block;height:100%;}.sl-composition small,.sl-foot{font-size:.72rem;color:var(--dp-muted);line-height:1.4;}.sl-mobile-total{display:none;}
+[data-testid="stMain"] [class*="st-key-loading_add_"] button{min-height:44px;white-space:normal;padding:7px 8px;font-size:.79rem;}
+@container(max-width:900px){.sl-table-head,.sl-action-head{display:none;}.sl-row:not(.sl-cart-row){grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;}.sl-row:not(.sl-cart-row) .sl-lot{grid-column:1/-1;}.sl-row:not(.sl-cart-row) .sl-stock{text-align:left;}.sl-mobile-label{display:block;font-size:.68rem;color:var(--dp-muted);margin-bottom:3px;}}
+@media(max-width:900px){.sl-table-head,.sl-action-head{display:none;}.sl-row:not(.sl-cart-row){grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;}.sl-row:not(.sl-cart-row) .sl-lot{grid-column:1/-1;}.sl-row .sl-stock{text-align:left;}.sl-mobile-label{display:block;font-size:.7rem;color:var(--dp-muted);margin-bottom:3px;}.sl-mobile-total{display:flex;flex-wrap:wrap;justify-content:space-between;gap:5px 10px;padding:12px;border-radius:11px;border:1px solid var(--dp-line);border-left:3px solid var(--dp-orange);color:var(--dp-blue);font-size:.82rem;}.sl-summary{padding:16px;}.sl-summary-grid{gap:10px;}.sl-cart-row{grid-template-columns:repeat(2,minmax(0,1fr));}}
 </style>""", unsafe_allow_html=True)
 
 
@@ -1670,29 +1864,23 @@ def show_receipts(data, scope):
 
 
 def show_loads(data, scope):
-    header("Cargas por incubadora", "Una carga puede utilizar varias recepciones, y cada línea conserva el vínculo con su lote de origen.")
+    header("Nueva carga manual", "Prepara las partidas y confirma los huevos que realmente ingresaron a la incubadora.")
     plant, wh = operation_scope(data, scope, "load")
     mach = active_machines(data, plant)
     if not mach:
         st.warning("Antes de registrar una carga, configura las incubadoras reales de esta planta en Catálogos.")
         return
     a,b,c = st.columns(3)
-    mid = a.selectbox("Máquina de incubación *", [m["id_maquina"] for m in mach],
-        format_func=lambda id_: next(m["nombre"] for m in mach if m["id_maquina"] == id_))
-    fecha = b.date_input("Fecha de carga", value=now().date(), max_value=now().date(), key="load_date")
+    mid = a.selectbox("Incubadora *", [m["id_maquina"] for m in mach],
+        format_func=lambda id_: next((f'{m["nombre"]} · {id_}' if m["nombre"]!=id_ else id_) for m in mach if m["id_maquina"] == id_))
+    fecha = b.date_input("Fecha de carga", value=now().date(), max_value=now().date(), format="DD/MM/YYYY", key="load_date")
     doc = c.text_input("Orden / documento de carga *", key="load_doc")
-    st.markdown("**Selecciona los huevos que ingresarán a la máquina:**")
-    lines = chosen_lines(data, plant, wh, "load")
-    selected_ids = {line["id_partida"] for line in lines}
-    aged = [(p["lote"], storage_days(p.get("fecha_postura"), fecha)) for p in data["partidas"] if p["id_partida"] in selected_ids]
-    priority = [(lot, days) for lot, days in aged if storage_level(days) in ("Intermedio", "Crítico")]
-    if priority:
-        st.warning("Revisa la antigüedad de los lotes seleccionados: " + ", ".join(f"{lot} ({days} días, {storage_level(days)})" for lot, days in priority) + ". El aviso no bloquea el registro.")
-    count = sum(x["cantidad"] for x in lines)
-    a,b = st.columns([3,1])
-    operator = a.text_input("Responsable *", value=st.session_state.get("operador", ""), key="load_resp")
-    b.metric("Total a cargar", fmt(count))
-    notes = st.text_area("Observaciones de carga", key="load_notes")
+    st.caption('Registro fuera de programación · El borrador se conserva por planta, almacén, incubadora y fecha durante esta operación.')
+    lines = manual_load_lines(data, plant, wh, fecha, mid)
+    st.divider()
+    operator = st.text_input("Responsable *", value=st.session_state.get("operador", ""), key="load_resp")
+    with st.expander("Observaciones (opcional)"):
+        notes = st.text_area("Observaciones de carga", key="load_notes")
     ready=False
     if lines and doc.strip() and operator.strip():
         try:
@@ -1700,25 +1888,27 @@ def show_loads(data, scope):
             parts={p['id_partida']:p for p in data['partidas']}
             preview=[make_mov('PREVIEW',parts[r['id_partida']],'CARGA',r['cantidad'],fecha,doc,operator,machine=mid,mid='PREVIEW-'+r['id_partida']) for r in lines]
             smart_validate_write(data,{'movimientos':preview})
-            load_review(data,preview,plant,fecha); ready=True
+            ready=True
         except ValueError as exc: st.warning(str(exc))
-    confirm = st.checkbox("Confirmo la máquina, la orden y las cantidades seleccionadas", key=confirm_key("load_ok",plant,wh,mid,fecha,doc,operator,lines))
-    if st.button("Confirmar carga de HI", type="primary", disabled=not ready or not confirm, use_container_width=True):
+    if ready:
+        st.success(f'Validación previa correcta: {fmt(sum(x["cantidad"] for x in lines))} HI · {mid}.')
+    elif lines and (not doc.strip() or not operator.strip()):
+        st.caption('Completa la orden y el responsable para habilitar la confirmación.')
+    confirm = st.checkbox("Confirmo la incubadora, la orden y las cantidades realmente cargadas", key=confirm_key("load_ok",plant,wh,mid,fecha,doc,operator,lines),disabled=not ready)
+    if st.button("Confirmar carga de HI", type="primary", key="loading_save", disabled=not ready or not confirm, use_container_width=True):
         try:
-            if not confirm:
-                raise ValueError("Confirma que verificaste la carga.")
+            if not confirm: raise ValueError("Confirma que verificaste la carga.")
             recent = read_fresh()
             if not any(m["id_maquina"] == mid and m["id_planta"] == plant for m in active_machines(recent, plant)):
                 raise ValueError("La máquina no pertenece a esta planta.")
             commit_consumption("CARGA", "load", lines, plant, wh, fecha, doc, operator, machine=mid, obs=notes)
         except Exception as exc:
             friendly_error(exc)
-    st.divider()
-    st.subheader("Últimas cargas")
-    ms = [m for m in effective_loads(data) if scope == "REG" or m["planta"] == scope]
-    frame([{"Fecha":m["fecha_movimiento"], "Planta": PLANTAS.get(m["planta"],m["planta"]),
-      "Máquina":m["id_maquina"] or "Pendiente (histórico)","Partida":m["id_partida"],
-      "HI":number(m["cantidad"]),"Orden":m["documento"],"Responsable":m["responsable"]} for m in ms[-80:][::-1]], 300)
+    with st.expander("Últimas cargas"):
+        ms = [m for m in effective_loads(data) if m["planta"] == plant]
+        parts={p['id_partida']:p for p in data['partidas']}
+        frame([{"Fecha":display_date_short(m["fecha_movimiento"]),"Máquina":m["id_maquina"] or "Pendiente (histórico)",
+            "Lote":parts.get(m['id_partida'],{}).get('lote','—'),"HI":number(m["cantidad"]),"Orden":m["documento"],"Responsable":m["responsable"]} for m in ms[-80:][::-1]], 300)
 
 
 def pending_transfer_lines(data, cutoff=None, scope="REG"):
@@ -3312,7 +3502,7 @@ GUIDE_STEPS = (
      "Elige Fecha programada y Línea programada. Selecciona Incubadora real y Fecha real de carga; verifica Stock compatible y HI realmente cargados.",
      "Solo si la carga ocurrió, escribe el documento y confirma. Confirmar carga y descontar HI registra la salida real; puedes hacerlo parcialmente si corresponde."),
     ("Carga manual", "Carga manual", None,
-     "Selecciona planta, almacén, máquina, fecha y orden. Elige las partidas disponibles y sus cantidades. En celular puedes usar la selección y los campos numéricos.",
+     "Selecciona planta, almacén, incubadora, fecha y orden. Pulsa Agregar en el inventario; en Carga en preparación ajusta los HI, usa todo el saldo o retira partidas. Revisa el resumen y confirma.",
      "Utiliza esta opción únicamente para cargas fuera de programación. No repitas una carga ya confirmada desde el Excel."),
     ("Movimientos de inventario", "Movimientos de inventario", None,
      "En Operación, elige Ingreso, Transferencia, Baja / ajuste o Conteo físico. Kardex permite consultar los registros. Cada movimiento conserva su documento y responsable.",
@@ -3538,7 +3728,7 @@ GUIDE_TARGETS=(
     ("stock5_file_","practice_sample_stock","stock5_cut_","stock5_ok_","stock5_save"),
     ("plan5_file_","practice_sample_plan","plan5_days_","plan5_sure_","plan5_save"),
     ("smart_confirm_mode_","smart_bulk_selection_","smart_bulk_save","plan53_day_","plan5_line_","plan5_machine_","plan5_qty_","plan5_real_doc_","plan5_real_sure_","plan5_real_save_"),
-    ("load_date","load_doc","touch_parts_load_","editor_load_","load_ok_"),
+    ("load_date","load_doc","loading_add_","loading_qty_","loading_all_","load_ok_","loading_save"),
     ("moves_view51",),
     ("stock51_day","stock51_search"),
     ("final_mode","final_date_","final_plant"),
