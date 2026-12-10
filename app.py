@@ -633,7 +633,62 @@ def validate_receipt_duplicates(data, new_parts):
         existing.add(key)
 
 
+AGE_EVENT = 'EDAD_PARTIDA_V1'
+CYCLE_DURATION = 'DURACION_INCUBACION_V1'
+
+
+def apply_age_events(data):
+    """Proyección de metadatos; no modifica los registros originales ni los movimientos."""
+    parts={p['id_partida']:dict(p) for p in data['partidas']}
+    for row in data.get('parametros',[]):
+        if row.get('clave') != AGE_EVENT: continue
+        e=json.loads(row['valor']); part=parts.get(e['partida'])
+        if part is None or part['planta']!=row['planta'] or not 0<number(e.get('edad'))<=100:
+            raise RuntimeError('Registro inconsistente de edad de reproductora.')
+        part['edad_repro']=number(e['edad'])
+    return {**data,'partidas':list(parts.values())}
+
+
+def age_event(part, age, operator, reason):
+    return fields('parametros',dict(id_parametro=uid('EDAD'),planta=part['planta'],clave=AGE_EVENT,
+        valor=json.dumps(dict(partida=part['id_partida'],anterior=number(part.get('edad_repro')),edad=int(age),sustento=txt(reason)),ensure_ascii=False),
+        responsable=txt(operator),creado_en=stamp()))
+
+
+def cycle_duration(data, plant):
+    days=0
+    for row in data.get('parametros',[]):
+        if row.get('clave')==CYCLE_DURATION and row.get('planta')==plant:
+            days=number(row.get('valor'))
+    return days if 1<=days<=60 else None
+
+
+def cycle_estimate(data,plant,state,day=None):
+    duration=cycle_duration(data,plant); start=state.get('day'); day=day or now().date()
+    if state.get('status')!='Ocupada' or not duration or not start or start>day: return None
+    elapsed=(day-start).days
+    return dict(duration=duration,elapsed=elapsed,remaining=max(0,duration-elapsed),estimated=start+timedelta(days=duration),progress=min(1.0,elapsed/duration))
+
+
+def validate_refined_parameters(data,groups):
+    parts={p['id_partida']:p for p in data['partidas']}; seen=set()
+    for row in groups.get('parametros',[]):
+        kind=row.get('clave')
+        if kind not in (AGE_EVENT,CYCLE_DURATION): continue
+        if row.get('planta') not in PLANTAS or not txt(row.get('responsable')):
+            raise ValueError('Planta y responsable obligatorios.')
+        if kind==AGE_EVENT:
+            e=json.loads(row['valor']); p=parts.get(e.get('partida'))
+            if not p or p['planta']!=row['planta'] or p['id_partida'] in seen or 0<number(p.get('edad_repro'))<=100 or number(e.get('anterior'))!=number(p.get('edad_repro')):
+                raise ValueError('La partida ya tiene edad o cambió. Actualiza antes de completar.')
+            if not 1<=number(e.get('edad'))<=100 or not txt(e.get('sustento')): raise ValueError('Edad válida y sustento obligatorio.')
+            seen.add(p['id_partida'])
+        else:
+            if not 0<=number(row.get('valor'),-1)<=60: raise ValueError('Duración inválida. Usa 0 para no estimar.')
+
+
 def smart_validate_write(data, groups):
+    validate_refined_parameters(data,groups)
     # Revalidar en la sección crítica todas las salidas de inventario, incluso manuales.
     incoming_plans=groups.get('planes',[])
     if incoming_plans:
@@ -715,6 +770,27 @@ def smart_validate_write(data, groups):
             manual_previous.add(key)
 
 
+@st.cache_resource(show_spinner=False)
+def refined_pending():
+    return {}
+
+
+def write_status(data,groups):
+    expected=matched=present=0
+    for kind,rows in groups.items():
+        key=TABLAS[kind][1][0]; lookup=defaultdict(list)
+        for r in data[kind]: lookup[txt(r.get(key))].append(r)
+        for row in rows:
+            expected+=1; hits=lookup.get(txt(row.get(key)),[])
+            if hits: present+=1
+            if len(hits)==1 and all((number(hits[0].get(k),None)==v if isinstance(v,int) and not isinstance(v,bool) else txt(hits[0].get(k))==txt(v)) for k,v in row.items()): matched+=1
+    return 'confirmada' if expected and matched==expected else 'sin coincidencias' if not present else 'inconsistente'
+
+
+class UncertainWrite(RuntimeError):
+    pass
+
+
 def batch_write(groups, book=None, sheet_map=None):
     if practice_active():
         data=practice_data()
@@ -724,9 +800,28 @@ def batch_write(groups, book=None, sheet_map=None):
         return _batch_write_unlocked(groups,book=book,sheet_map=sheet_map)
     # Compartido por sesiones del mismo proceso; no es un bloqueo distribuido de Sheets.
     with smart_write_lock():
+        if refined_pending() or st.session_state.get('refined_pending_local'):
+            raise UncertainWrite('Existe una operación pendiente de verificación.')
         data=read_fresh()
         smart_validate_write(data,groups)
-        return _batch_write_unlocked(add_machine_events(data,groups))
+        payload=add_machine_events(data,groups)
+        # Resolver conexión y hojas antes de marcar el envío como incierto.
+        book=workbook(); sheet_map=setup()
+        journal={'id':uid('VER'), 'groups':payload, 'created':stamp(), 'owner':st.session_state.setdefault('refined_owner',uid('SES'))}
+        try:
+            return _batch_write_unlocked(payload,book=book,sheet_map=sheet_map)
+        except Exception as exc:
+            refined_pending().update(journal)
+            st.session_state['refined_pending_local']=journal
+            try:
+                read_sheets.clear()
+                status=write_status(read_sheets(),payload)
+            except Exception:
+                status='sin conexión'
+            if status=='confirmada':
+                refined_pending().clear(); st.session_state.pop('refined_pending_local',None)
+                return
+            raise UncertainWrite('No se pudo confirmar el guardado. Verifica la operación antes de volver a registrar.') from exc
 
 
 def _batch_write_unlocked(groups, book=None, sheet_map=None):
@@ -788,7 +883,7 @@ def read_fresh():
     if practice_active():
         return practice_data()
     read_sheets.clear()
-    return read_sheets()
+    return apply_age_events(read_sheets())
 
 
 def require_unique(data, key, field, value):
@@ -835,6 +930,10 @@ def confirm_key(prefix, *context):
 
 def friendly_error(exc, *, reading=False):
     """No exponer secretos, rutas de equipo o respuestas internas de la API."""
+    if isinstance(exc,UncertainWrite):
+        st.warning('Guardado pendiente de verificar. No repitas la operación. Usa Verificar operación en la pantalla.')
+        st.rerun()
+        return
     message = str(exc)
     lower = message.lower()
     if isinstance(exc, ValueError) and not isinstance(exc, json.JSONDecodeError):
@@ -1997,6 +2096,7 @@ button:focus-visible, input:focus-visible, [role="combobox"]:focus-visible {outl
 .inc-flow-meta{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-height:40px;width:100%;color:var(--dp-blue);font-size:.71rem;line-height:1.35;overflow-wrap:anywhere;}
 .inc-flow-meta strong{font-size:.82rem;font-weight:700;}.inc-busy .inc-flow-meta span{color:#a75b0b;}
 @media(max-width:480px){.flow-receipt-summary{padding:13px;gap:10px;}.flow-receipt-summary strong{font-size:1.16rem;}}
+.refined-cycle-track{width:100%;height:5px;border-radius:6px;background:#ed701b20;overflow:hidden;}.refined-cycle-track i{display:block;height:100%;background:#ed701b;border-radius:6px;}.inc-machine-tile .inc-flow-meta{height:auto!important;min-height:60px;}.inc-machine-tile .inc-flow-meta span{overflow-wrap:anywhere;}
 </style>""", unsafe_allow_html=True)
 
 
@@ -2224,6 +2324,12 @@ def receipt_remove_line(key,rid):
     st.session_state[key]=[r for r in st.session_state.get(key,[]) if r['id']!=rid]
 
 
+def receipt_edit_quantity(draft,rid,qty):
+    if not isinstance(qty,int) or qty<=0: raise ValueError('La cantidad debe ser un entero positivo.')
+    if not any(r['id']==rid for r in draft): raise ValueError('La partida ya no está en el borrador.')
+    return [{**r,'cantidad':qty} if r['id']==rid else r for r in draft]
+
+
 def show_receipts(data, scope):
     st.subheader('Registrar recepción de HI')
     st.caption('Una guía puede contener varios lotes. Agrega las partidas y registra la recepción una sola vez. Las transferencias se confirman en su propio módulo.')
@@ -2232,6 +2338,8 @@ def show_receipts(data, scope):
     epoch=st.session_state.get('confirm_epoch',0)
     key=lambda name:context_key('flow_rec_'+name,plant,wh,epoch)
     draft=st.session_state.setdefault(draft_key,[])
+    seed=st.session_state.get(draft_key+'_seed',{})
+    edit_key=draft_key+'_edit'
     header_key=draft_key+'_header'
     previous=st.session_state.get(header_key,{}) if draft else {}
     a,b=st.columns(2,gap='small')
@@ -2245,7 +2353,7 @@ def show_receipts(data, scope):
     with st.container(border=True):
         st.markdown('**Agregar partida**')
         a,b,c=st.columns(3,gap='small')
-        lote=a.text_input('Lote de reproductoras *',key=lk('lot'),placeholder='Ej. 239 o 2026-239')
+        lote=a.text_input('Lote de reproductoras *',value=seed.get('lot',''),key=lk('lot'),placeholder='Ej. 239 o 2026-239')
         fp=b.date_input('Fecha de postura *',value=fecha,max_value=fecha,format='DD/MM/YYYY',key=lk('posture',fecha))
         qty=c.number_input('Cantidad HI *',min_value=0,value=0,step=1,key=lk('qty'))
         options=receipt_reference_options(data,index,lote)
@@ -2260,7 +2368,7 @@ def show_receipts(data, scope):
             year,base,_=lot_parts(lote)
             if year and base: pr=f'{year}-{base}'
         a,b=st.columns(2,gap='small')
-        farm=a.text_input('Granja / proveedor',value=suggested_farm,key=lk('farm',lote,pr,suggested_farm))
+        farm=a.text_input('Granja / proveedor',value=suggested_farm or (seed.get('farm','') if norm(seed.get('lot'))==norm(lote) else ''),key=lk('farm',lote,pr,suggested_farm))
         suggested_age=receipt_age_reference(data,pr,farm,fp)
         age=b.number_input('Edad reproductora (semanas)',min_value=0,max_value=100,value=suggested_age or 0,step=1,key=lk('age',lote,pr,farm,fp,suggested_age))
         st.caption(('Edad sugerida por registros de la misma fecha de postura.' if suggested_age else 'Edad sin referencia verificable: ingrésala si la conoces; 0 significa sin dato.')+f' · {qty/HI_CAJA:,.2f} cajas equivalentes')
@@ -2273,9 +2381,10 @@ def show_receipts(data, scope):
         if st.button('Agregar partida',type='primary',use_container_width=True,key=lk('add'),disabled=not txt(lote) or qty<=0 or (bool(options) and not pr)):
             new=dict(id=uid('LINEA'),lote=receipt_lot_display(lote),pr=pr,granja=txt(farm),postura=datetime.combine(fp,hp).isoformat(timespec='seconds'),cantidad=int(qty),edad=int(age),clase=clase,ubicacion=ubicacion,nota=note)
             duplicate=any((receipt_lot_display(r['lote']),r['postura'],r['clase'])==(new['lote'],new['postura'],new['clase']) for r in draft)
-            if duplicate: st.warning('Esta partida ya está en la recepción. Retírala y vuelve a agregar la cantidad correcta.')
+            if duplicate: st.warning('Esta partida ya está en la recepción. Edita su cantidad desde la recepción en preparación.')
             else:
                 st.session_state[draft_key]=[*draft,new]
+                st.session_state[draft_key+'_seed']={'lot':pr+' '+lot_parts(lote)[2] if pr and lot_parts(lote)[2] else pr or lote,'farm':txt(farm)}
                 st.session_state[key('line_version')]=generation+1
                 st.rerun()
     if draft:
@@ -2283,17 +2392,26 @@ def show_receipts(data, scope):
         st.markdown('**Recepción en preparación**')
         for r in draft:
             with st.container(border=True):
-                a,b=st.columns([4,1],gap='small')
+                a,b,c=st.columns([4,1.25,1.25],gap='small')
                 with a:
                     st.markdown(f"**Lote {html.escape(r['lote'])} · {fmt(r['cantidad'])} HI**")
                     st.caption(f"{display_date_short(r['postura'])} · {r['granja'] or 'Granja sin dato'} · {str(r['edad'])+' sem.' if r['edad'] else 'Edad sin dato'} · {r['cantidad']/HI_CAJA:,.2f} cajas · {r['clase']}")
-                b.button('Retirar',key=key('remove_'+r['id']),on_click=receipt_remove_line,args=(draft_key,r['id']),use_container_width=True)
+                b.button('Editar',key=key('edit_'+r['id']),on_click=set_ui_choice,args=(edit_key,r['id']),use_container_width=True)
+                c.button('Retirar',key=key('remove_'+r['id']),on_click=receipt_remove_line,args=(draft_key,r['id']),use_container_width=True)
+                if st.session_state.get(edit_key)==r['id']:
+                    x,y,z=st.columns([2,1,1],gap='small')
+                    q=x.number_input('Cantidad corregida (HI)',min_value=1,value=int(r['cantidad']),step=1,key=key('edit_qty_'+r['id']))
+                    if y.button('Guardar',type='primary',key=key('edit_save_'+r['id']),use_container_width=True):
+                        st.session_state[draft_key]=receipt_edit_quantity(draft,r['id'],int(q)); st.session_state.pop(edit_key,None); st.rerun()
+                    z.button('Cancelar',key=key('edit_cancel_'+r['id']),on_click=set_ui_choice,args=(edit_key,None),use_container_width=True)
         st.markdown(f'<div class="flow-receipt-summary"><div><small>Total de recepción · {len(draft)} partidas</small><strong>{fmt(total)} HI</strong></div><div><small>Cajas equivalentes</small><strong>{total/HI_CAJA:,.2f}</strong></div></div>',unsafe_allow_html=True)
         missing=sum(not r['edad'] or not r['granja'] for r in draft)
         if missing: st.caption(f'{missing} partidas con edad o granja pendiente. Se conservarán como datos sin identificar.')
         ready=False
         try:
-            if txt(doc) and txt(operator):
+            if st.session_state.get(edit_key) in {r['id'] for r in draft}:
+                st.caption('Guarda o cancela la edición de la partida antes de registrar.')
+            elif txt(doc) and txt(operator):
                 receipt_groups(data,draft,plant,wh,fecha,doc,operator,'PREVIEW')
                 ready=True
             else: st.caption('Completa la guía y el responsable para registrar la recepción.')
@@ -2307,6 +2425,8 @@ def show_receipts(data, scope):
                 batch_write(groups)
                 st.session_state.pop(draft_key,None)
                 st.session_state.pop(header_key,None)
+                st.session_state.pop(draft_key+'_seed',None)
+                st.session_state.pop(edit_key,None)
                 reset_id('flow_rec_'+draft_key)
                 st.session_state['flow_receipt_success']=(plant,fecha,fmt(total),len(draft),txt(doc))
                 result(f'Recepción registrada: {fmt(total)} HI · {len(draft)} partidas · {PLANTAS[plant]}.')
@@ -2720,6 +2840,33 @@ def audit_issues(data):
     return issues
 
 
+def show_age_completion(data,current,scope):
+    pending=[r for r in current if not 0<number(r.get('edad_repro'))<=100]
+    with st.expander('Completar edad de reproductora'):
+        if not pending: st.caption('Sin partidas disponibles con edad pendiente.')
+        else:
+            by_id={r['id_partida']:r for r in pending}
+            rid=st.selectbox('Partida pendiente',list(by_id),index=None,placeholder='Selecciona un lote',format_func=lambda k:f"{PLANTAS[by_id[k]['planta']]} · Lote {by_id[k]['lote']} · {display_date_short(by_id[k]['fecha_postura'])} · {fmt(by_id[k]['saldo'])} HI · {k[-8:]}",key=context_key('refined_age_part',scope,tuple(by_id)))
+            if rid:
+                part=by_id[rid]; suggested=receipt_age_reference(data,part.get('lote_pr'),part.get('granja'),parse_date(part.get('fecha_postura')))
+                age=st.number_input('Edad (semanas)',min_value=0,max_value=100,value=suggested or 0,step=1,key=context_key('refined_age_value',rid))
+                st.caption('Referencia de la misma identidad y fecha de postura.' if suggested else 'Sin referencia verificable. Ingresa solo una edad respaldada por el documento de reproductoras.')
+                reason=st.text_input('Fuente o sustento *',key=context_key('refined_age_reason',rid),placeholder='Documento o registro de referencia')
+                operator=operation_operator(context_key('refined_age_operator',rid))
+                if st.button('Guardar edad',type='primary',disabled=not age or not txt(reason) or not txt(operator),key=context_key('refined_age_save',rid)):
+                    try:
+                        batch_write({'parametros':[age_event(part,age,operator,reason)]}); result('Edad completada. El saldo de HI no ha cambiado.')
+                    except Exception as exc: friendly_error(exc)
+        history=[]
+        lookup={p['id_partida']:p for p in data['partidas']}
+        for row in data['parametros']:
+            if row.get('clave')!=AGE_EVENT or scope not in ('REG',row['planta']): continue
+            e=json.loads(row['valor']); part=lookup.get(e['partida'],{})
+            history.append({'Lote':part.get('lote',e['partida']),'Postura':display_date_short(part.get('fecha_postura')),'Edad':e['edad'],'Sustento':e['sustento'],'Responsable':row['responsable'],'Registro':row['creado_en']})
+        if history:
+            st.caption('Últimas edades completadas'); frame(history[-30:][::-1],220)
+
+
 def show_audit(data,scope):
     header("Kardex y auditoría", "Movimientos inmutables, saldos conciliados y alertas de integridad de registros.")
     tab1,tab2,tab3 = st.tabs(["Libro de movimientos","Incidencias","Conteos"])
@@ -2745,6 +2892,7 @@ def show_audit(data,scope):
                     csv_download('Exportar datos pendientes (CSV)',missing,'incubatrack_calidad_pendiente.csv')
                 else: st.caption('Todos los campos evaluados están completos.')
             else: st.caption('Sin stock positivo para evaluar.')
+        show_age_completion(data,current,scope)
         issues = audit_issues(data)
         if not issues:
             st.success("No se encontraron incidencias en los controles automatizados.")
@@ -2819,6 +2967,16 @@ def show_catalogs(data,scope):
                {"Estado":"Intermedio", "Días":"10–12", "Acción":"Priorizar carga"},
                {"Estado":"Crítico", "Días":"13 o más", "Acción":"Evaluar con Incubación"}], 190)
         st.info("Regla fija para todas las plantas. Los parámetros históricos por edad de reproductora se conservan en la base, pero ya no se aplican a las alertas. No se modifica el saldo ni se bloquean cargas por antigüedad.")
+        with st.expander('Duración estimada del ciclo de incubación'):
+            plant=scope if scope!='REG' else st.selectbox('Planta',list(PLANTAS),format_func=PLANTAS.__getitem__,key='refined_cycle_plant')
+            days=st.number_input('Días del ciclo físico de la incubadora',min_value=0,max_value=60,value=cycle_duration(data,plant) or 0,step=1,key=context_key('refined_cycle_days',plant,cycle_duration(data,plant)))
+            st.caption('0 = sin estimación. La referencia se aplica a los ciclos visibles de esta planta, incluso los actuales. Nunca libera una máquina automáticamente.')
+            operator=operation_operator('refined_cycle_operator')
+            if st.button('Guardar duración',type='primary',disabled=not txt(operator) or days==(cycle_duration(data,plant) or 0),key='refined_cycle_save'):
+                try:
+                    row=fields('parametros',dict(id_parametro=uid('DUR'),planta=plant,clave=CYCLE_DURATION,valor=str(days),responsable=operator,creado_en=stamp()))
+                    batch_write({'parametros':[row]}); result('Duración de referencia actualizada.')
+                except Exception as exc: friendly_error(exc)
 
 
 # ---------------- Excel operativo v5: stock, maestro y programación ----------------
@@ -3633,6 +3791,7 @@ def show_final_load(data,scope):
         return
     date_key=context_key('final_date',plant,mode,tuple(dates))
     preferred=st.session_state.pop('report_date53',None)
+    if isinstance(preferred,date): preferred=preferred.isoformat()
     if preferred in dates: st.session_state[date_key]=preferred
     day=c.selectbox('Fecha de carga',dates,index=len(dates)-1,format_func=lambda d:parse_date(d).strftime('%d/%m/%Y'),key=date_key)
     try: table=final_load_rows(data,plant,day,mode)
@@ -3900,6 +4059,10 @@ def show_machine_availability(data, scope):
                     days=(now().date()-cycle['day']).days if is_busy and cycle.get('day') else None
                     qty=volumes.get(mid)
                     extra=(f'<div class="inc-flow-meta"><strong>{fmt(qty)+" HI" if qty is not None else "HI sin dato"}</strong><span>{str(days)+" días transcurridos" if days is not None and days>=0 else "Fecha sin dato"}</span></div>' if is_busy else '<div class="inc-flow-meta"><span>Lista para cargar</span></div>')
+                    estimate=cycle_estimate(data,plant,cycle) if is_busy else None
+                    if estimate:
+                        label=f"{estimate['remaining']} días restantes est." if estimate['remaining'] else 'Revisar liberación física'
+                        extra=extra[:-6]+f'<div class="refined-cycle-track" role="progressbar" aria-label="Avance estimado" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{estimate["progress"]*100:.1f}"><i style="width:{estimate["progress"]*100:.2f}%"></i></div><span>{label}</span></div>'
                     st.markdown(f'<div class="inc-machine-tile {"inc-busy" if is_busy else "inc-free"} {"inc-selected" if selected_now else ""}"><div class="inc-selection-line">{selection}</div>{incubation_icon(is_busy)}<b>{html.escape(mid)}</b><small><i></i>{"En incubación" if is_busy else "Disponible"}</small>{extra}</div>',unsafe_allow_html=True)
                     st.button('Ver ciclo' if is_busy else 'Cargar',key=context_key('inc_tile',plant,mid),use_container_width=True,on_click=incubation_action,args=(plant,mid,is_busy),help=('Consultar ciclo de ' if is_busy else 'Preparar carga en ')+mid)
     with st.expander('Historial de ciclos'):
@@ -3939,6 +4102,10 @@ def show_incubation_detail(data,plant,mid,state):
             day_label=state['day'].strftime('%d/%m/%Y') if state.get('day') else '—'
             details=[('Huevos cargados',fmt(qty)+' HI' if qty is not None else 'Sin dato verificable'),('Cajas equivalentes',f'{qty/HI_CAJA:,.2f}' if qty is not None else '—'),('Fecha de carga',day_label),('Tiempo en incubación',f'{days} días' if days is not None and days>=0 else '—')]
             st.markdown('<div class="inc-detail-grid">'+''.join(f'<div><small>{html.escape(label)}</small><strong>{html.escape(value)}</strong></div>' for label,value in details)+'</div>',unsafe_allow_html=True)
+            estimate=cycle_estimate(data,plant,state)
+            if estimate:
+                st.progress(estimate['progress'],text=f"Día {estimate['elapsed']} de {estimate['duration']} · Liberación estimada: {estimate['estimated']:%d/%m/%Y}")
+                st.caption('Estimación según la duración configurada. Confirma la disponibilidad física antes de liberar.')
             st.caption('Orden de carga: '+(state.get('doc') or 'Sin registro')+' · Responsable: '+(state.get('operator') or 'Sin registro'))
             if qty is None: st.caption('El historial no permite identificar con certeza el volumen de este ciclo. Consulta Kardex.')
             operator=operation_operator(context_key('inc_release_operator',plant,mid))
@@ -4366,13 +4533,14 @@ def practice_data():
     import copy
     if not practice_active() or "practice_db" not in st.session_state:
         raise RuntimeError("No hay una sesión de práctica válida.")
-    return copy.deepcopy(st.session_state["practice_db"])
+    return apply_age_events(copy.deepcopy(st.session_state["practice_db"]))
 
 
 def practice_write(groups):
     if not practice_active():
         raise RuntimeError("La práctica no está activa.")
-    data = practice_data()
+    import copy
+    data = copy.deepcopy(st.session_state["practice_db"])
     for kind, rows in groups.items():
         if kind not in TABLAS:
             raise ValueError("Tipo de registro de práctica no reconocido.")
@@ -4653,6 +4821,54 @@ def dismiss_receipt60():
     st.session_state.pop('last_receipt60',None)
 
 
+def show_write_recovery():
+    if practice_active(): return False
+    shared=refined_pending(); local=st.session_state.get('refined_pending_local')
+    journal=dict(shared or local or {})
+    if not journal: return False
+    jid=journal['id']; owner=journal['owner']==st.session_state.get('refined_owner')
+    header('Verificar operación','No se confirmó la respuesta de guardado. Las nuevas escrituras están pausadas en este proceso.')
+    st.caption('Referencia: '+jid+' · '+journal['created'])
+    st.info('No vuelvas a registrar la operación hasta verificar su resultado.')
+    if st.button('Verificar operación',type='primary',key='refined_verify',use_container_width=True):
+        try:
+            with smart_write_lock():
+                read_sheets.clear(); status=write_status(read_sheets(),journal['groups'])
+                st.session_state['refined_check']=(jid,status)
+                if status=='confirmada':
+                    if shared.get('id')==jid: shared.clear()
+                    if local and local['id']==jid: st.session_state.pop('refined_pending_local',None)
+                    if owner:
+                        ops={txt(r.get('id_operacion')) for r in journal['groups'].get('movimientos',[])}
+                        for key in list(st.session_state.keys()):
+                            if key.startswith('token_') and st.session_state[key] in ops:
+                                if key.startswith('token_flow_rec_'):
+                                    draft=key[len('token_flow_rec_'):]; st.session_state.pop(draft,None); st.session_state.pop(draft+'_header',None); st.session_state.pop(draft+'_seed',None); st.session_state.pop(draft+'_edit',None)
+                                st.session_state.pop(key,None)
+                        st.session_state['confirm_epoch']=st.session_state.get('confirm_epoch',0)+1
+                    st.session_state['notice']='Operación verificada: los registros ya estaban guardados. No se reenviaron.'
+                    go_page('Consultar','Kardex'); st.rerun()
+        except Exception as exc: friendly_error(exc,reading=True)
+    check=st.session_state.get('refined_check')
+    if check and check[0]==jid:
+        if check[1]=='inconsistente':
+            st.error('Se encontraron registros parciales, duplicados o distintos. Solicita revisión a Control de Gestión. No se reenviará la operación.')
+        elif check[1]=='sin coincidencias':
+            st.warning('No se encontraron los identificadores. Una respuesta tardía todavía es posible. No hay reintento automático.')
+            if owner:
+                ack=st.checkbox('Control de Gestión verificó que la escritura no se ejecutó y autorizó retomar la operación.',key=context_key('refined_ack',jid))
+                if st.button('Retomar borrador',disabled=not ack,key='refined_resume'):
+                    with smart_write_lock():
+                        read_sheets.clear()
+                        if write_status(read_sheets(),journal['groups'])!='sin coincidencias':
+                            st.session_state.pop('refined_check',None); st.rerun()
+                        if shared.get('id')==jid: shared.clear()
+                        if local and local['id']==jid: st.session_state.pop('refined_pending_local',None)
+                        st.session_state.pop('refined_check',None)
+                    st.rerun()
+    return True
+
+
 def main():
     next_view=st.session_state.pop('next_view53',None)
     if next_view: go_page(*next_view)
@@ -4682,6 +4898,7 @@ def main():
             st.button('Manual en vivo',key='guide_sidebar_open',on_click=guide_intro,use_container_width=True,**({'icon':':material/help_outline:'} if supports_icon else {}))
         if practice_active():
             st.warning('PRÁCTICA · datos ficticios. Ningún registro va a Google Sheets.')
+    if show_write_recovery(): return
     if st.session_state.get('practice_intro'):
         show_practice_intro()
         return
@@ -4691,7 +4908,7 @@ def main():
         else:
             with st.spinner('Consultando datos de Incubación…'):
                 setup()
-                data=read_sheets()
+                data=apply_age_events(read_sheets())
     except Exception as exc:
         if practice_active():
             st.error('No se pudo recuperar la sesión de práctica. Sal y comienza un recorrido nuevo.')
