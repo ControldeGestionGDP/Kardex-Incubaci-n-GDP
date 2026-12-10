@@ -516,9 +516,9 @@ def available_machines(data, plant):
     return [m for m in active_machines(data, plant) if states[m['id_maquina']]['status']=='Disponible']
 
 
-def machine_event_row(plant, mid, action, day, operator, doc='', expected=''):
+def machine_event_row(plant, mid, action, day, operator, doc='', expected='', operations=()):
     return fields('parametros', dict(id_parametro=uid('INC'), planta=plant, clave=MACHINE_EVENT,
-        valor=json.dumps(dict(machine=mid, action=action, day=day.isoformat(), doc=doc, expected=expected),ensure_ascii=False),
+        valor=json.dumps(dict(machine=mid, action=action, day=day.isoformat(), doc=doc, expected=expected, operations=list(operations)),ensure_ascii=False),
         responsable=operator, creado_en=stamp()))
 
 
@@ -566,7 +566,7 @@ def add_machine_events(data, groups):
     for m in machine_new_loads(groups.get('movimientos',[])): by_machine[m['id_maquina']].append(m)
     for mid, rows in by_machine.items():
         m=rows[0]
-        result_groups.setdefault('parametros',[]).append(machine_event_row(m['planta'],mid,'CARGA',parse_date(m['fecha_movimiento']),m['responsable'],m['documento']))
+        result_groups.setdefault('parametros',[]).append(machine_event_row(m['planta'],mid,'CARGA',parse_date(m['fecha_movimiento']),m['responsable'],m['documento'],operations=sorted({r['id_operacion'] for r in rows})))
     return result_groups
 
 
@@ -1751,6 +1751,33 @@ button:focus-visible, input:focus-visible, [role="combobox"]:focus-visible {outl
 [data-testid="stMain"] [class*="st-key-loading_add_"] button{min-height:44px;white-space:normal;padding:7px 8px;font-size:.79rem;}
 @container(max-width:900px){.sl-table-head,.sl-action-head{display:none;}.sl-row:not(.sl-cart-row){grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;}.sl-row:not(.sl-cart-row) .sl-lot{grid-column:1/-1;}.sl-row:not(.sl-cart-row) .sl-stock{text-align:left;}.sl-mobile-label{display:block;font-size:.68rem;color:var(--dp-muted);margin-bottom:3px;}}
 @media(max-width:900px){.sl-table-head,.sl-action-head{display:none;}.sl-row:not(.sl-cart-row){grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;}.sl-row:not(.sl-cart-row) .sl-lot{grid-column:1/-1;}.sl-row .sl-stock{text-align:left;}.sl-mobile-label{display:block;font-size:.7rem;color:var(--dp-muted);margin-bottom:3px;}.sl-mobile-total{display:flex;flex-wrap:wrap;justify-content:space-between;gap:5px 10px;padding:12px;border-radius:11px;border:1px solid var(--dp-line);border-left:3px solid var(--dp-orange);color:var(--dp-blue);font-size:.82rem;}.sl-summary{padding:16px;}.sl-summary-grid{gap:10px;}.sl-cart-row{grid-template-columns:repeat(2,minmax(0,1fr));}}
+
+/* Smart Incubation — panel visual, independiente del resto del aplicativo. */
+.inc-kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;}
+.inc-kpis .kpi-tile{min-width:0;min-height:126px;padding:16px;display:flex;flex-direction:column;}
+.inc-kpis .kpi-note{margin-top:auto;}.inc-kpis .kpi-value{font-size:clamp(1.6rem,3vw,2.3rem);}
+.inc-occupancy{border:1px solid var(--dp-line);border-radius:13px;padding:15px 18px;color:var(--dp-blue);}
+.inc-occupancy>div:first-child{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:10px;font-size:.87rem;}.inc-occupancy strong{font-size:1.1rem;}
+.inc-track{height:8px;background:var(--dp-soft);border-radius:8px;overflow:hidden;}.inc-track i{display:block;background:var(--dp-orange);height:100%;border-radius:8px;}
+.inc-machine-tile{display:flex;flex-direction:column;align-items:center;gap:8px;min-width:0;text-align:center;color:var(--dp-blue);padding:5px 0 0;}
+.inc-machine-tile svg{display:block;width:66px;height:78px;flex:none;}.inc-machine-tile b{font-size:.82rem;line-height:1.4;overflow-wrap:anywhere;}.inc-machine-tile small{display:flex;align-items:center;justify-content:center;gap:5px;flex-wrap:wrap;font-size:.71rem;line-height:1.35;min-height:2em;}.inc-machine-tile small i{width:7px;height:7px;border-radius:50%;background:currentColor;flex:none;}
+.inc-free{color:var(--dp-blue);}.inc-busy{color:#a75b0b;}.inc-machine-tile b{color:var(--dp-blue);}
+[data-testid="stMain"] [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .inc-machine-tile){gap:12px!important;align-items:stretch!important;flex-wrap:wrap!important;}
+[data-testid="stMain"] [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .inc-machine-tile)>[data-testid="stColumn"]{flex:1 1 calc((100% - 60px)/6)!important;width:calc((100% - 60px)/6)!important;min-width:0!important;max-width:calc((100% - 60px)/6)!important;}
+[data-testid="stMain"] [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .inc-machine-tile)>[data-testid="stColumn"]:not(:has(.inc-machine-tile)){display:none!important;}
+[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"]:has(.inc-machine-tile){height:100%;border-radius:13px;border-color:var(--dp-line);box-shadow:0 2px 9px rgba(9,71,128,.035);}
+[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"]:has(.inc-machine-tile.inc-busy){background:#fff8f2;border-color:#ed701b45;}
+[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"]:has(.inc-machine-tile.inc-selected){border-color:#094780!important;box-shadow:inset 0 0 0 1px #094780;}
+[data-testid="stMain"] [class*="st-key-inc_tile_"] button{min-height:44px;font-size:.72rem;padding:6px;white-space:normal;}
+.inc-detail{display:flex;align-items:center;gap:16px;color:var(--dp-blue);}.inc-detail-icon{width:62px;flex:none;}.inc-detail-icon svg{width:100%;display:block;}.inc-detail small{color:var(--dp-muted);font-size:.69rem;letter-spacing:.04em;}.inc-detail h3{padding:3px 0!important;margin:0!important;font-size:1.24rem!important;}.inc-detail b{font-size:.84rem;}
+.inc-detail-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;}.inc-detail-grid>div{border:1px solid var(--dp-line);border-radius:10px;padding:12px;min-width:0;}.inc-detail-grid small{display:block;font-size:.73rem;color:var(--dp-muted);margin-bottom:4px;}.inc-detail-grid strong{font-size:1rem;color:var(--dp-blue);overflow-wrap:anywhere;}
+.inc-history-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;padding:10px 0;border-bottom:1px solid var(--dp-line);color:var(--dp-blue);font-size:.8rem;}.inc-history-row small{grid-column:1/-1;color:var(--dp-muted);overflow-wrap:anywhere;}
+.home-inc-note{display:block;font-size:.7rem;color:var(--dp-blue);line-height:1.4;margin-top:5px;font-weight:650;}
+@container(max-width:1100px){[data-testid="stMain"] [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .inc-machine-tile)>[data-testid="stColumn"]{flex:1 1 calc((100% - 24px)/3)!important;width:calc((100% - 24px)/3)!important;max-width:calc((100% - 24px)/3)!important;}.inc-detail-grid{grid-template-columns:repeat(2,minmax(0,1fr));}}
+@container(max-width:600px){[data-testid="stMain"] [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .inc-machine-tile)>[data-testid="stColumn"]{flex:1 1 calc((100% - 12px)/2)!important;width:calc((100% - 12px)/2)!important;max-width:calc((100% - 12px)/2)!important;}.inc-kpis{gap:8px;}.inc-kpis .kpi-tile{padding:10px;min-height:112px;}.inc-kpis .kpi-label{font-size:.72rem;}.inc-kpis .kpi-symbol{display:none;}.inc-kpis .kpi-note{font-size:.65rem;}.inc-kpis .kpi-top{min-height:0;}.inc-detail-grid{grid-template-columns:repeat(2,minmax(0,1fr));}}
+@media(max-width:900px){[data-testid="stMain"] [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .inc-machine-tile){gap:12px!important;}[data-testid="stMain"] [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .inc-machine-tile)>[data-testid="stColumn"]{flex:1 1 calc((100% - 12px)/2)!important;width:calc((100% - 12px)/2)!important;max-width:calc((100% - 12px)/2)!important;}.inc-machine-tile svg{width:54px;height:66px;}.inc-detail-grid{grid-template-columns:repeat(2,minmax(0,1fr));}}
+@media(max-width:380px){.inc-kpis{grid-template-columns:1fr;}.inc-kpis .kpi-tile{min-height:0;}.inc-machine-tile b{font-size:.74rem;}}
+
 </style>""", unsafe_allow_html=True)
 
 
@@ -1973,8 +2000,22 @@ def show_loads(data, scope):
         st.button('Consultar incubadoras',on_click=go_page,args=('Confirmar','Incubadoras'),key='manual_inc_status')
         return
     a,b,c = st.columns(3)
-    mid = a.selectbox("Incubadora *", [m["id_maquina"] for m in mach],
+    machine_ids = [m["id_maquina"] for m in mach]
+    machine_key = context_key('loading_machine_choice', plant)
+    requested = st.session_state.pop('inc_open_load', None)
+    if requested and requested[0] == plant:
+        st.session_state[machine_key] = requested[1] if requested[1] in machine_ids else None
+        if requested[1] not in machine_ids:
+            st.warning('La incubadora seleccionada ya no está disponible. Elige otra máquina.')
+    if machine_key not in st.session_state:
+        st.session_state[machine_key] = machine_ids[0]
+    elif st.session_state[machine_key] not in machine_ids:
+        st.session_state[machine_key] = None
+    mid = a.selectbox("Incubadora *", machine_ids, index=None,
+        key=machine_key, placeholder='Selecciona una incubadora',
         format_func=lambda id_: next((f'{m["nombre"]} · {id_}' if m["nombre"]!=id_ else id_) for m in mach if m["id_maquina"] == id_))
+    if mid is None:
+        st.caption('Selecciona una incubadora disponible para preparar la carga.'); return
     fecha = b.date_input("Fecha de carga", value=now().date(), max_value=now().date(), format="DD/MM/YYYY", key="load_date")
     doc = c.text_input("Orden / documento de carga *", key="load_doc")
     st.caption('Registro fuera de programación · El borrador se conserva por planta, almacén, incubadora y fecha durante esta operación.')
@@ -3308,39 +3349,139 @@ def show_import53(data,scope):
     show_stock_import(data,scope)
 
 
+def incubation_icon(busy=False):
+    """Ilustración decorativa: el color y las bandejas expresan el estado registrado."""
+    tone='#ed701b' if busy else '#094780'
+    eggs=''.join(f'<ellipse cx="{x}" cy="{y-5}" rx="3.3" ry="5" fill="{tone}" opacity=".75"/>' for y in (48,62,76,90) for x in (31,40,49,58,67)) if busy else ''
+    shelves=''.join(f'<path d="M26 {y}H74" stroke="{tone}" stroke-width="1.5" opacity=".65"/>' for y in (48,62,76,90))
+    return (f'<svg viewBox="0 0 100 120" fill="none" aria-hidden="true" focusable="false">'
+            f'<rect x="12" y="4" width="76" height="106" rx="8" fill="{tone}" fill-opacity=".055" stroke="{tone}" stroke-width="2"/>'
+            f'<rect x="20" y="12" width="60" height="16" rx="3" fill="{tone}" fill-opacity=".14"/>'
+            f'<rect x="28" y="17" width="29" height="6" rx="2" fill="{tone}" opacity=".65"/><circle cx="69" cy="20" r="3" fill="{tone}"/>'
+            f'<rect x="20" y="35" width="60" height="64" rx="4" stroke="{tone}" stroke-width="1.5" fill="white"/>{shelves}{eggs}'
+            f'<path d="M22 110V116M78 110V116" stroke="#094780" stroke-width="4" stroke-linecap="round"/></svg>')
+
+
+def incubation_cycle_volume(data, mid, state):
+    """Total vigente del ciclo. Las correcciones se vinculan a la operación original.
+    No deducir un volumen cuando dos ciclos antiguos comparten fecha y orden.
+    """
+    original={m['id_movimiento']:m for m in data['movimientos'] if m['tipo']=='CARGA' and m.get('id_maquina')==mid}
+    if not original or not state.get('day'): return None
+    event=None; matching=0
+    for r in data.get('parametros',[]):
+        if r.get('clave')!=MACHINE_EVENT: continue
+        e=json.loads(r['valor'])
+        if e.get('machine')!=mid or e.get('action')!='CARGA': continue
+        if r['id_parametro']==state['cycle']: event=e
+        if parse_date(e.get('day'))==state['day'] and norm(e.get('doc'))==norm(state.get('doc')): matching+=1
+    if event and event.get('operations'):
+        ops=set(event['operations'])
+    elif state['cycle'] in original:
+        # Legado: última operación registrada, no inferir otros ciclos.
+        ops={original[state['cycle']]['id_operacion']}
+    elif event and matching==1:
+        ops={m['id_operacion'] for m in original.values() if norm(m.get('causa'))!='CORRECCION DE CARGA' and parse_date(m.get('fecha_movimiento'))==state['day'] and norm(m.get('documento'))==norm(state.get('doc'))}
+    else: return None
+    if not ops: return None
+    # Reemplazos de correcciones tienen su propia orden, pero pertenecen al ciclo original.
+    parents={m['id_operacion']:txt(m.get('causa'))[len(REVERSAL_PREFIX):] for m in data['movimientos'] if m['tipo']==REVERSAL_KIND and txt(m.get('causa')).startswith(REVERSAL_PREFIX)}
+    def root_op(m):
+        visited=set()
+        while m['id_operacion'] in parents:
+            parent=parents[m['id_operacion']]
+            if parent in visited or parent not in original: return None
+            visited.add(parent); m=original[parent]
+        return m['id_operacion']
+    return sum(number(m['cantidad']) for m in effective_loads(data) if m.get('id_maquina')==mid and root_op(m) in ops)
+
+
+def incubation_history(data, mid):
+    """Historial de eventos explícitos; no fabricar liberaciones del historial legado."""
+    rows=[]; tracked=set()
+    for r in data.get('parametros',[]):
+        if r.get('clave')!=MACHINE_EVENT: continue
+        e=json.loads(r['valor'])
+        if e.get('machine')!=mid: continue
+        if e.get('action')=='CARGA': tracked.add((e.get('day'),norm(e.get('doc'))))
+        rows.append((e.get('day',''),r.get('creado_en',''), 'Carga confirmada' if e.get('action')=='CARGA' else 'Liberación confirmada', e.get('doc',''),r.get('responsable','')))
+    legacy={}
+    for m in data['movimientos']:
+        if m['tipo']!='CARGA' or m.get('id_maquina')!=mid or norm(m.get('causa'))=='CORRECCION DE CARGA': continue
+        key=(txt(m['fecha_movimiento'])[:10],norm(m['documento']))
+        if key not in tracked:
+            legacy.setdefault(m['id_operacion'],(key[0],m.get('creado_en',''),'Carga histórica',m['documento'],m['responsable']))
+    return sorted(rows+list(legacy.values()),key=lambda r:(r[0],r[1]),reverse=True)
+
+
+def incubation_open_load(plant, mid):
+    if st.session_state.get('global_plant','REG') not in ('REG',plant):
+        st.session_state['global_plant']=plant
+    st.session_state['pl_load']=plant
+    st.session_state['inc_open_load']=(plant,mid)
+    go_page('Confirmar','Carga manual')
+
+
 def show_machine_availability(data, scope):
-    header('Disponibilidad de incubadoras','Consulta las máquinas y confirma su liberación cuando finalice el proceso físico.')
+    header('Incubadoras','Identifica las máquinas disponibles y gestiona la liberación de sus ciclos.')
     plant=scope if scope!='REG' else st.selectbox('Planta operativa',list(PLANTAS),format_func=lambda p:PLANTAS[p],key='inc_cycle_plant')
-    machines=active_machines(data,plant)
+    machines=sorted(active_machines(data,plant),key=lambda m:m['id_maquina'])
     states=machine_states(data)
     if not machines:
-        st.info('No hay incubadoras activas configuradas para esta planta.'); return
-    occupied=[m for m in machines if states[m['id_maquina']]['status']=='Ocupada']
-    a,b,c=st.columns(3)
-    a.metric('Incubadoras',len(machines)); b.metric('Disponibles',len(machines)-len(occupied)); c.metric('Ocupadas',len(occupied))
-    rows=[]
-    for m in machines:
-        state=states[m['id_maquina']]
-        rows.append({'Incubadora':m['id_maquina'],'Estado':state['status'],
-            'Desde':state['day'].strftime('%d/%m/%Y') if state['day'] else '—',
-            'Orden de carga':state['doc'] or '—'})
-    df=pd.DataFrame(rows)
-    def state_color(v): return 'color: #a75b0b; font-weight: 650' if v=='Ocupada' else 'color: #094780; font-weight: 650'
-    st.dataframe(df.style.map(state_color,subset=['Estado']) if hasattr(df.style,'map') else df.style.applymap(state_color,subset=['Estado']),hide_index=True,use_container_width=True,height=min(450,40+35*len(rows)))
-    if not occupied:
-        st.caption('Todas las incubadoras activas están disponibles según los registros. Verifica su condición física antes de cargar.'); return
-    st.markdown('**Liberar incubadora**')
-    st.caption('Hazlo solo cuando haya terminado el proceso y la máquina esté físicamente lista para una nueva carga. No modifica el stock HI.')
-    mid=st.selectbox('Incubadora ocupada',[m['id_maquina'] for m in occupied],key=context_key('inc_release_machine',plant,tuple(m['id_maquina'] for m in occupied)))
-    state=states[mid]
-    operator=operation_operator('inc_release_operator')
-    confirmed=st.checkbox('Confirmo que terminó el ciclo y que la incubadora está libre para volver a cargar.',key=confirm_key('inc_release_ok',plant,mid,state['cycle'],operator))
-    if st.button('Liberar incubadora',type='primary',disabled=not confirmed or not txt(operator),use_container_width=True,key='inc_release_save'):
-        try:
-            row=machine_event_row(plant,mid,'LIBERACION',now().date(),operator,expected=state['cycle'])
-            batch_write({'parametros':[row]})
-            result(f'{mid} liberada. Disponible para una nueva carga.')
-        except Exception as exc: friendly_error(exc)
+        empty_state('Sin incubadoras configuradas','Agrega las máquinas reales de esta planta en Catálogos y reglas.'); return
+    n=len(machines); busy=sum(states[m['id_maquina']]['status']=='Ocupada' for m in machines); pct=100*busy/n
+    st.markdown('<div class="inc-kpis">'+home_metric56('plant','Incubadoras',n,PLANTAS[plant],'kpi-main')+home_metric56('confirm','Disponibles',n-busy,'Listas para cargar')+home_metric56('age','En incubación',busy,'Ciclos activos','kpi-accent')+'</div>',unsafe_allow_html=True)
+    st.markdown(f'<div class="inc-occupancy"><div><b>Ocupación de planta</b><strong>{pct:.1f}%</strong></div><div class="inc-track" role="progressbar" aria-label="Ocupación de planta" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{pct:.1f}"><i style="width:{pct:.6f}%"></i></div></div>',unsafe_allow_html=True)
+    labels={'Todas':f'Todas ({n})','Libres':f'Libres ({n-busy})','Ocupadas':f'Ocupadas ({busy})'}
+    view=st.radio('Estado de incubadora',list(labels),format_func=lambda x:labels[x],horizontal=True,key=context_key('inc_filter',plant),label_visibility='collapsed')
+    visible=[m for m in machines if view=='Todas' or (states[m['id_maquina']]['status']=='Ocupada')==(view=='Ocupadas')]
+    if not visible:
+        empty_state('Sin incubadoras '+('ocupadas' if view=='Ocupadas' else 'disponibles'),'Selecciona Todas para consultar el catálogo completo.'); return
+    pick_key=context_key('inc_selected',plant)
+    visible_ids=[m['id_maquina'] for m in visible]
+    if st.session_state.get(pick_key) not in visible_ids: st.session_state[pick_key]=visible_ids[0]
+    selected=st.session_state[pick_key]
+    for offset in range(0,len(visible),6):
+        row=st.columns(6,gap='small')
+        for col,m in zip(row,visible[offset:offset+6]):
+            mid=m['id_maquina']; is_busy=states[mid]['status']=='Ocupada'
+            with col:
+                with st.container(border=True):
+                    st.markdown(f'<div class="inc-machine-tile {"inc-busy" if is_busy else "inc-free"} {"inc-selected" if mid==selected else ""}">{incubation_icon(is_busy)}<b>{html.escape(mid)}</b><small><i></i>{"En incubación" if is_busy else "Disponible"}</small></div>',unsafe_allow_html=True)
+                    st.button('Seleccionada' if mid==selected else 'Ver detalle',key=context_key('inc_tile',plant,mid),use_container_width=True,disabled=mid==selected,on_click=incubation_select,args=(pick_key,mid),help='Consultar '+mid)
+    mid=selected; state=states[mid]; is_busy=state['status']=='Ocupada'
+    with st.container(border=True):
+        st.markdown(f'<div class="inc-detail"><div class="inc-detail-icon">{incubation_icon(is_busy)}</div><div><small>INCUBADORA SELECCIONADA</small><h3>{html.escape(mid)}</h3><b class="{"inc-busy" if is_busy else "inc-free"}">{"En incubación" if is_busy else "Disponible"}</b></div></div>',unsafe_allow_html=True)
+        if is_busy:
+            qty=incubation_cycle_volume(data,mid,state)
+            days=(now().date()-state['day']).days if state.get('day') else None
+            day_label=state['day'].strftime('%d/%m/%Y') if state.get('day') else '—'
+            details=[('Huevos cargados',fmt(qty)+' HI' if qty is not None else 'Sin dato verificable'),('Cajas equivalentes',f'{qty/HI_CAJA:,.2f}' if qty is not None else '—'),('Fecha de carga',day_label),('Tiempo en incubación',f'{days} días' if days is not None and days>=0 else '—')]
+            st.markdown('<div class="inc-detail-grid">'+''.join(f'<div><small>{html.escape(label)}</small><strong>{html.escape(value)}</strong></div>' for label,value in details)+'</div>',unsafe_allow_html=True)
+            st.caption('Orden de carga: '+(state.get('doc') or 'Sin registro')+' · Responsable: '+(state.get('operator') or 'Sin registro'))
+            if qty is None: st.caption('El historial no permite identificar con certeza el volumen de este ciclo. Consulta Kardex.')
+            operator=operation_operator('inc_release_operator')
+            confirmed=st.checkbox('Confirmo que terminó el ciclo y la incubadora está físicamente lista para una nueva carga.',key=confirm_key('inc_release_ok',plant,mid,state['cycle'],operator))
+            if st.button('Liberar incubadora',type='primary',disabled=not confirmed or not txt(operator),use_container_width=True,key='inc_release_save'):
+                try:
+                    row=machine_event_row(plant,mid,'LIBERACION',now().date(),operator,expected=state['cycle'])
+                    batch_write({'parametros':[row]})
+                    result(f'{mid} liberada. Disponible para una nueva carga.')
+                except Exception as exc: friendly_error(exc)
+        else:
+            st.caption('Máquina disponible según los registros. Verifica su condición física antes de cargar.')
+            if state.get('day'): st.caption('Última liberación: '+state['day'].strftime('%d/%m/%Y')+' · '+(state.get('operator') or 'Sin responsable registrado'))
+            st.button('Registrar nueva carga',type='primary',use_container_width=True,key='inc_new_load',on_click=incubation_open_load,args=(plant,mid))
+        with st.expander('Historial de ciclos'):
+            history=incubation_history(data,mid)
+            if not history: st.caption('Sin ciclos registrados para esta máquina.')
+            for day,_,action,doc,operator in history[:30]:
+                st.markdown(f'<div class="inc-history-row"><b>{html.escape(action)}</b><span>{html.escape(display_date_short(day))}</span><small>{html.escape(doc or "Sin orden")} · {html.escape(operator or "Sin responsable")}</small></div>',unsafe_allow_html=True)
+            if len(history)>30: st.caption('Se muestran los últimos 30 eventos. Consulta el Kardex para los movimientos de carga.')
+
+
+def incubation_select(key, mid):
+    st.session_state[key]=mid
 
 
 def show_confirm53(data,scope):
@@ -3361,14 +3502,15 @@ def show_consult53(data,scope):
     else: show_moves_simple(data,scope,view='Kardex')
 
 
-def quick_action(kind, title, detail):
+def quick_action(kind, title, detail, note=""):
     paths={
         'stock':'<path d="M3 7l9-4 9 4v10l-9 4-9-4V7Z"/><path d="m3 7 9 4 9-4M12 11v10M7.5 5l9 4"/>',
         'plan':'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18M8 15h2m4 0h2"/>',
         'confirm':'<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1M8 13l3 3 5-6"/>',
         'moves':'<path d="M3 7h17m-4-4 4 4-4 4M21 17H4m4-4-4 4 4 4"/>',
         'manual':'<rect x="4" y="3" width="14" height="18" rx="2"/><path d="M8 8h6M8 12h3m2 6 1-4 6-6 3 3-6 6-4 1Z"/>'}
-    st.markdown(f'<div class="quick-action qa-{kind}"><span class="qa-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{paths[kind]}</svg></span><div><div class="qa-title">{html.escape(title)}</div><div class="qa-caption">{html.escape(detail)}</div></div></div>',unsafe_allow_html=True)
+    note_html = f'<span class="home-inc-note">{html.escape(note)}</span>' if note else ""
+    st.markdown(f'<div class="quick-action qa-{kind}"><span class="qa-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{paths[kind]}</svg></span><div><div class="qa-title">{html.escape(title)}</div><div class="qa-caption">{html.escape(detail)}</div>{note_html}</div></div>',unsafe_allow_html=True)
 
 
 def home_icon56(kind):
@@ -3511,7 +3653,11 @@ def show_home_simple(data,scope):
             st.button('Importar stock',type='primary',key='home_action_stock',use_container_width=True,on_click=go_page,args=('Stock HI','Importar Excel'))
     with b:
         with st.container(border=True,**({'key':'home_card61_plan'} if supports_key else {})):
-            quick_action('plan','Cargas de incubación','Desde Excel o registro manual.')
+            active=[m for m in data['maquinas'] if m.get('activo')=='SI' and scope in ('REG',m['id_planta'])]
+            states=machine_states(data)
+            busy=sum(states[m['id_maquina']]['status']=='Ocupada' for m in active)
+            note=f'Hoy: {len(active)-busy} libres · {busy} en incubación' if active else 'Sin incubadoras configuradas'
+            quick_action('plan','Cargas de incubación','Desde Excel o registro manual.',note=note)
             st.button('Registrar carga',key='home_action_confirm',use_container_width=True,on_click=go_page,args=('Confirmar','Importar Excel'))
     with c:
         with st.container(border=True,**({'key':'home_card61_moves'} if supports_key else {})):
