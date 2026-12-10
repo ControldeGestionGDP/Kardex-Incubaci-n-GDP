@@ -2977,11 +2977,6 @@ def show_home_simple(data,scope):
     cards.extend([activity,regional_panel60(summary['regional'],scope,alert_totals)])
     cards.extend(home_storage_cards(alert_totals))
     st.markdown('<div class="home-dashboard"><div class="home-grid">'+''.join(cards)+'</div></div>',unsafe_allow_html=True)
-    active_alerts=[level for level in ('Crítico','Intermedio') if alert_totals.get(level,0)]
-    if active_alerts:
-        cols=st.columns(len(active_alerts),gap='small')
-        for col,level in zip(cols,active_alerts):
-            col.button('Ver lotes '+('críticos' if level=='Crítico' else 'intermedios'),key='smart_alert_'+level,on_click=smart_open_stock,args=(day,level),use_container_width=True)
     if any(r['saldo']<0 for r in inv): st.error('Hay saldos negativos. Revisa Auditoría antes de registrar nuevas operaciones.')
     storage_alerts(inv, totals=alert_totals, include_age=False)
     pending=pending_transfer_lines(data,day,scope)
