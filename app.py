@@ -880,7 +880,7 @@ def commit_consumption(kind, code, lines, plant, wh, date_op, document, operator
 
 
 # -------------------- Estilos, navegación y componentes --------------------
-st.set_page_config(page_title="IncubaTrack Regional | Don Pollo", page_icon="🥚", layout="wide", initial_sidebar_state="auto")
+st.set_page_config(page_title="IncubaTrack | Don Pollo", page_icon="🥚", layout="wide", initial_sidebar_state="auto")
 st.markdown("""
 <style>
 :root {
@@ -1359,7 +1359,7 @@ def context_bar(data, scope):
     raw=txt(data.get('_read_at'))
     read_time=parse_dt(raw)
     label=read_time.strftime('%d/%m · %H:%M:%S') if read_time else 'sin hora disponible'
-    st.markdown(f'<div class="top-context"><span class="context-name">Incubación / {html.escape(PLANTAS.get(scope,"Regional"))}</span><span class="context-sync"><i class="sync-dot" aria-hidden="true"></i>Última lectura: {label} · Lima</span></div>',unsafe_allow_html=True)
+    st.markdown(f'<div class="top-context"><span class="context-name">Incubación / {html.escape(PLANTAS.get(scope,"Todas las plantas"))}</span><span class="context-sync"><i class="sync-dot" aria-hidden="true"></i>Última lectura: {label} · Lima</span></div>',unsafe_allow_html=True)
 
 
 def header(title, subtitle):
@@ -1428,7 +1428,7 @@ def stock_view_rows(data, cutoff, scope):
 
 
 def show_dashboard(data, scope):
-    header("Centro de control regional", "Existencias y actividad de Tarapoto, Pucacaca y Loreto en una única vista.")
+    header("Centro de control", "Existencias y actividad de Tarapoto, Pucacaca y Loreto en una única vista.")
     cutoff = st.date_input("Fecha de corte", value=now().date(), max_value=now().date(), key="dash_cutoff")
     inv = filtered_inventory(data, cutoff, scope)
     ids = {r["id_partida"] for r in inv}
@@ -1940,7 +1940,7 @@ def show_audit(data,scope):
 
 
 def show_catalogs(data,scope):
-    header("Catálogos y reglas", "Configura almacenes y máquinas por planta y consulta la regla regional de almacenamiento.")
+    header("Catálogos y reglas", "Configura almacenes y máquinas por planta y consulta la regla de almacenamiento.")
     t1,t2,t3 = st.tabs(["Almacenes","Incubadoras","Parámetros"])
     with t1:
         frame([{"Planta":PLANTAS.get(w["id_planta"],w["id_planta"]),"Código":w["id_almacen"],
@@ -1986,7 +1986,7 @@ def show_catalogs(data,scope):
                 result("Incubadora agregada correctamente.")
             except Exception as exc: friendly_error(exc)
     with t3:
-        st.subheader("Objetivo regional de almacenamiento")
+        st.subheader("Objetivo de almacenamiento")
         st.caption("Pucacaca · Tarapoto · Loreto. Días calendario desde la fecha de postura, sin distinción por edad de reproductora.")
         a,b,c=st.columns(3)
         a.metric("Objetivo", f"{STORAGE_GOAL} días")
@@ -1996,7 +1996,7 @@ def show_catalogs(data,scope):
                {"Estado":"Aceptable", "Días":"8–9", "Acción":"Programar oportunamente"},
                {"Estado":"Intermedio", "Días":"10–12", "Acción":"Priorizar carga"},
                {"Estado":"Crítico", "Días":"13 o más", "Acción":"Evaluar con Incubación"}], 190)
-        st.info("Regla regional fija. Los parámetros históricos por edad de reproductora se conservan en la base, pero ya no se aplican a las alertas. No se modifica el saldo ni se bloquean cargas por antigüedad.")
+        st.info("Regla fija para todas las plantas. Los parámetros históricos por edad de reproductora se conservan en la base, pero ya no se aplican a las alertas. No se modifica el saldo ni se bloquean cargas por antigüedad.")
 
 
 # ---------------- Excel operativo v5: stock, maestro y programación ----------------
@@ -2939,7 +2939,7 @@ def regional_panel60(regional, scope, totals=None):
     for p,q in regional:
         width=100*abs(q)/largest if largest else 0
         rows.append(f'<div class="region-row"><span>{html.escape(PLANTAS[p])}</span><div class="region-track" aria-hidden="true"><span class="{"negative" if q<0 else ""}" style="width:{width:.2f}%"></span></div><strong>{html.escape(fmt(q))}</strong></div>')
-    heading='Disponibilidad regional' if scope=='REG' else 'Disponibilidad de planta'
+    heading='Disponibilidad por planta' if scope=='REG' else 'Disponibilidad de planta'
     return f'<section class="region-panel smart-region"><h3>{heading}</h3><div class="region-caption">Saldo HI a la fecha de consulta</div><div class="region-rows">{"".join(rows)}</div>{smart_age_distribution(totals or {})}</section>'
 
 
@@ -2975,7 +2975,6 @@ def show_home_simple(data,scope):
         activity=f'<section class="activity-panel"><div class="activity-head"><span class="activity-icon">{home_icon56("activity")}</span><strong class="activity-title">{title}</strong></div><div class="activity-copy"><small>{detail}</small></div></section>'
     alert_totals=storage_alert_totals(inv)
     cards.extend([activity,regional_panel60(summary['regional'],scope,alert_totals)])
-    cards.extend(home_storage_cards(alert_totals))
     st.markdown('<div class="home-dashboard"><div class="home-grid">'+''.join(cards)+'</div></div>',unsafe_allow_html=True)
     if any(r['saldo']<0 for r in inv): st.error('Hay saldos negativos. Revisa Auditoría antes de registrar nuevas operaciones.')
     storage_alerts(inv, totals=alert_totals, include_age=False)
@@ -3104,7 +3103,7 @@ GUIDE_STEPS = (
      "El kardex es una consulta. Si encuentras diferencias, revisa los documentos antes de registrar un ajuste."),
     ("Catálogos y reglas", "Catálogos y reglas", None,
      "Abre las pestañas Almacenes e Incubadoras para consultar los códigos de cada planta. Pucacaca cuenta con el catálogo PUC-INC-01 a PUC-INC-24, salvo códigos previos que requieran revisión.",
-     "En Parámetros consulta los límites regionales de 7, 9 y 12 días. Agrega máquinas o almacenes solo si existen físicamente."),
+     "En Parámetros consulta los límites de almacenamiento de 7, 9 y 12 días. Agrega máquinas o almacenes solo si existen físicamente."),
     ("Auditoría", "Auditoría", None,
      "Abre Incidencias para revisar inconsistencias y saldos negativos. Libro de movimientos y Conteos permiten contrastar el historial con los registros físicos.",
      "Si encuentras una incidencia, coordina su revisión antes de repetir operaciones. En práctica, los registros de ejemplo se descartan al salir."),
@@ -3333,7 +3332,7 @@ GUIDE_ACTIONS=(
     "Prueba buscar el lote 238. Observa sus días de almacenamiento y el estado Crítico.",
     "Selecciona Real, elige la fecha y revisa las seis columnas del reporte.",
     "Prueba filtrar por CARGA y busca un lote de ejemplo.",
-    "Pulsa Incubadoras y Parámetros para conocer los códigos y límites regionales.",
+    "Pulsa Incubadoras y Parámetros para conocer los códigos y límites de almacenamiento.",
     "Abre Incidencias para comprobar los controles de integridad.",
     "Selecciona una partida para revisar su cadena de procedencia y movimientos.",
 )
