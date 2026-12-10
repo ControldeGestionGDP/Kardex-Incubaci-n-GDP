@@ -1,4 +1,4 @@
-"""IncubaTrack Regional 5.4 | Don Pollo
+"""IncubaTrack Regional 5.6 | Don Pollo
 
 Streamlit + un Google Sheets para Tarapoto, Pucacaca y Loreto.
 No utiliza SQL. No sobrescribe hojas antiguas: crea cuatro hojas IT5_*.
@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 import hashlib
 import html
 import io
+import inspect
 import json
 import logging
 import os
@@ -670,96 +671,171 @@ st.set_page_config(page_title="IncubaTrack Regional | Don Pollo", page_icon="�
 st.markdown("""
 <style>
 :root {
- --dp-blue:#094780; --dp-orange:#ed701b; --dp-bg:#f6f6f6; --dp-white:#fff;
- --dp-ink:#243343; --dp-muted:#566575; --dp-line:#e0e4e8; --dp-soft:#edf2f6;
- --dp-radius:12px;
+ --dp-blue:#094780; --dp-orange:#ed701b; --dp-bg:#fff; --dp-white:#fff;
+ --dp-ink:#094780; --dp-muted:rgba(9,71,128,.77); --dp-line:rgba(9,71,128,.15);
+ --dp-soft:rgba(9,71,128,.055); --dp-radius:14px;
 }
-[data-testid="stAppViewContainer"], [data-testid="stMain"] {background:var(--dp-bg);color:var(--dp-ink);color-scheme:light;}
-[data-testid="stHeader"] {background:rgba(246,246,246,.96);}
-.block-container {max-width:1320px;padding:2.4rem 2.6rem 2rem;}
-[data-testid="stMain"] [data-testid="stVerticalBlock"] {gap:.85rem;}
-[data-testid="stSidebar"] {background:#fbfbfc;border-right:1px solid var(--dp-line);color:var(--dp-ink);color-scheme:light;}
-[data-testid="stSidebar"] [data-testid="stSidebarUserContent"] {padding-top:.65rem;padding-bottom:1rem;}
-[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {gap:.45rem;}
+[data-testid="stAppViewContainer"], [data-testid="stMain"], [data-testid="stApp"] {background:#fff;color:var(--dp-ink);color-scheme:light;}
+[data-testid="stHeader"] {background:#fff;}
+/* Streamlit Cloud has a fixed toolbar. Reserve space below it. */
+[data-testid="stMain"] .block-container, [data-testid="stMainBlockContainer"] {max-width:1400px;padding:5.25rem clamp(1.35rem,3.2vw,3.3rem) 2rem!important;}
+[data-testid="stMain"] [data-testid="stVerticalBlock"] {gap:1.05rem;}
+[data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] {min-height:calc(100dvh - 7.25rem);}
+[data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > [data-testid="stElementContainer"]:has(.institutional-footer) {margin-top:auto;}
+[data-testid="stSidebar"] {background:#fff;border-right:1px solid var(--dp-line);color:var(--dp-ink);color-scheme:light;}
+[data-testid="stSidebar"] [data-testid="stSidebarUserContent"] {padding-top:1.4rem!important;padding-bottom:1.5rem;}
+[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {gap:.64rem;}
 [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p,
 [data-testid="stSidebar"] [data-testid="stWidgetLabel"] p {color:var(--dp-ink);font-size:.84rem;}
 [data-testid="stSidebar"] [data-testid="stCaptionContainer"] {color:var(--dp-muted);}
 [data-testid="stSidebar"] [data-baseweb="select"] > div, [data-testid="stSidebar"] input {background:#fff;color:var(--dp-ink);}
 [data-testid="stSidebar"] [data-baseweb="select"] span {color:var(--dp-ink);}
-[data-testid="stSidebar"] details {background:transparent;border-color:var(--dp-line);color:var(--dp-muted);}
-[data-testid="stSidebar"] summary svg {color:var(--dp-muted);}
-[data-testid="stSidebar"] .stButton button {min-height:2.42rem;background:transparent;color:var(--dp-muted);border:1px solid transparent;border-radius:8px;justify-content:flex-start;text-align:left;padding:.45rem .8rem;font-weight:550;box-shadow:none;}
+[data-testid="stSidebar"] details {background:#fff;border-color:var(--dp-line);color:var(--dp-blue);}
+[data-testid="stSidebar"] summary svg {color:var(--dp-blue);}
+[data-testid="stSidebar"] .stButton button {min-height:2.65rem;background:#fff;color:var(--dp-blue);border:1px solid transparent;border-radius:9px;padding:.54rem .85rem;font-weight:550;box-shadow:none;}
 [data-testid="stSidebar"] .stButton button p {font-size:.89rem;font-weight:550;color:inherit;}
-[data-testid="stSidebar"] .stButton button:hover {background:#f0f2f4;color:var(--dp-blue);border-color:transparent;}
-[data-testid="stSidebar"] .stButton button:is([kind="primary"],[data-testid="stBaseButton-primary"]) {background:#eaf0f6;color:var(--dp-blue);border:1px solid #e3eaf0;box-shadow:inset 2px 0 0 var(--dp-orange);}
-[data-testid="stSidebar"] .stButton button:is([kind="primary"],[data-testid="stBaseButton-primary"]) p {font-weight:650;}
-[data-testid="stSidebar"] hr {border-color:var(--dp-line);margin:.65rem 0;}
-.brand {padding:4px 0 17px;display:flex;align-items:center;gap:11px;}
-.brand-mark {width:37px;height:37px;border-radius:10px;background:#edf2f6;border:1px solid #e2e8ee;display:grid;place-items:center;flex:none;}
-.brand-mark svg {width:24px;height:24px;}
-.brand-name {font-size:1.25rem;letter-spacing:-.035em;font-weight:720;color:var(--dp-ink);line-height:1.1;}
-.brand-sub {font-size:.61rem;letter-spacing:.085em;color:var(--dp-muted);margin-top:5px;font-weight:600;}
-.side-label {font-size:.66rem;font-weight:650;letter-spacing:.105em;color:#637181;margin:8px 0 2px;}
-.top-context {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:0 0 12px;border-bottom:1px solid var(--dp-line);margin-bottom:4px;}
-.top-context .context-name {color:var(--dp-muted);font-size:.75rem;font-weight:650;letter-spacing:.045em;}
-.top-context .context-sync {font-size:.74rem;color:var(--dp-muted);display:flex;align-items:center;gap:7px;}
-.sync-dot {width:7px;height:7px;border-radius:50%;background:#567d69;display:inline-block;}
-.hero {padding:4px 0 2px;margin:0;}
-.hero h1 {margin:0;color:var(--dp-ink);font-size:clamp(1.55rem,2.3vw,2.05rem);font-weight:720;letter-spacing:-.042em;line-height:1.2;}
-.hero p {margin:6px 0 0;color:var(--dp-muted);font-size:.88rem;line-height:1.5;}
-[data-testid="stMetric"] {background:#fff;border:1px solid var(--dp-line);border-radius:var(--dp-radius);padding:16px 18px;min-height:100px;box-shadow:0 2px 4px #24334304;}
-[data-testid="stMetricLabel"] p {color:var(--dp-muted);font-size:.82rem;font-weight:550;}
-[data-testid="stMetricValue"] {color:var(--dp-ink);font-weight:670;letter-spacing:-.045em;font-variant-numeric:tabular-nums;}
-[data-testid="stMetricValue"] > div {font-size:clamp(1.65rem,2.4vw,2.15rem);}
-.stButton button,.stFormSubmitButton button,.stDownloadButton button {border-radius:8px;min-height:2.55rem;font-weight:600;transition:background .12s,border-color .12s;}
-[data-testid="stMain"] button:is([kind="primary"],[data-testid="stBaseButton-primary"]) {background:var(--dp-blue);border:1px solid var(--dp-blue);color:white;}
-[data-testid="stMain"] button:is([kind="primary"],[data-testid="stBaseButton-primary"]):hover:not(:disabled) {background:#073965;border-color:#073965;color:white;}
-[data-testid="stMain"] button:is([kind="primary"],[data-testid="stBaseButton-primary"]):disabled {background:#e9ecef;color:#65717f;border-color:var(--dp-line);}
-[data-testid="stMain"] button:is([kind="secondary"],[data-testid="stBaseButton-secondary"]), [data-testid="stMain"] [data-testid="stDownloadButton"] button {background:#fff;border-color:#d6dde4;color:var(--dp-blue);}
-[data-testid="stMain"] button:is([kind="secondary"],[data-testid="stBaseButton-secondary"]):hover:not(:disabled), [data-testid="stMain"] [data-testid="stDownloadButton"] button:hover {background:#f2f5f8;border-color:#9eb0c1;}
-[data-testid="stMain"] button:disabled {opacity:.72;cursor:not-allowed;}
+[data-testid="stSidebar"] .stButton button:hover {background:var(--dp-soft);color:var(--dp-blue);border-color:var(--dp-line);}
+[data-testid="stSidebar"] .stButton button:is([kind="primary"],[data-testid="stBaseButton-primary"]) {background:var(--dp-soft);color:var(--dp-blue);border:1px solid var(--dp-line);box-shadow:inset 3px 0 0 var(--dp-orange);}
+[data-testid="stSidebar"] .stButton button:is([kind="primary"],[data-testid="stBaseButton-primary"]) p {font-weight:680;}
+[data-testid="stSidebar"] [class*="st-key-nav54_"] button {justify-content:flex-start!important;text-align:left!important;}
+[data-testid="stSidebar"] [class*="st-key-nav54_"] button > div {justify-content:flex-start!important;text-align:left!important;}
+[data-testid="stSidebar"] hr {border-color:var(--dp-line);margin:.8rem 0;}
+.brand {display:flex;align-items:center;gap:12px;padding:4px 0 16px;min-height:62px;}
+.brand-mark {width:43px;height:43px;border-radius:12px;background:var(--dp-soft);border:1px solid var(--dp-line);display:grid;place-items:center;flex:none;}
+.brand-mark svg {width:29px;height:29px;}
+.brand-name {font-size:1.3rem;letter-spacing:-.035em;font-weight:740;color:var(--dp-blue);line-height:1.15;}
+.brand-sub {font-size:.63rem;letter-spacing:.075em;color:var(--dp-muted);margin-top:5px;font-weight:650;}
+.side-label {display:block;position:static;min-height:24px;padding:5px 0 4px;margin:0;line-height:1.35;font-size:.69rem;font-weight:700;letter-spacing:.105em;color:var(--dp-blue);}
+.top-context {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:8px 0 16px;border-bottom:1px solid var(--dp-line);margin:0 0 10px;min-height:36px;}
+.top-context .context-name {color:var(--dp-blue);font-size:.77rem;font-weight:700;letter-spacing:.035em;}
+.top-context .context-sync {font-size:.75rem;color:var(--dp-muted);display:flex;align-items:center;gap:7px;}
+.sync-dot {width:7px;height:7px;border-radius:50%;background:var(--dp-orange);display:inline-block;flex:none;}
+.hero {position:relative;padding:6px 0 8px;margin:0;}
+.hero h1 {margin:0!important;padding:0!important;color:var(--dp-blue);font-size:clamp(1.7rem,2.6vw,2.3rem);font-weight:740;letter-spacing:-.042em;line-height:1.2;}
+.hero p {margin:9px 0 0!important;color:var(--dp-muted);font-size:.92rem;line-height:1.5;}
+[data-testid="stMetric"] {position:relative;overflow:hidden;background:#fff;border:1px solid var(--dp-line);border-radius:var(--dp-radius);padding:20px 22px 17px;min-height:115px;box-shadow:0 5px 18px rgba(9,71,128,.055);}
+[data-testid="stMetric"]:before {content:"";position:absolute;top:0;left:0;right:0;height:3px;background:var(--dp-blue);}
+[data-testid="stMetric"]:has([data-testid="stMetricLabel"] [title="Cargado del día"]):before {background:var(--dp-orange);}
+[data-testid="stMetricLabel"] p {color:var(--dp-muted);font-size:.86rem;font-weight:600;}
+[data-testid="stMetricValue"] {color:var(--dp-blue);font-weight:720;letter-spacing:-.045em;font-variant-numeric:tabular-nums;}
+[data-testid="stMetricValue"] > div {font-size:clamp(1.85rem,2.7vw,2.5rem);}
+.stButton button,.stFormSubmitButton button,.stDownloadButton button {border-radius:9px;min-height:2.65rem;font-weight:620;transition:background .14s,border-color .14s,box-shadow .14s;}
+[data-testid="stMain"] button:is([kind="primary"],[data-testid="stBaseButton-primary"]) {background:var(--dp-blue);border:1px solid var(--dp-blue);color:white;box-shadow:0 3px 9px rgba(9,71,128,.12);}
+[data-testid="stMain"] button:is([kind="primary"],[data-testid="stBaseButton-primary"]):hover:not(:disabled) {background:var(--dp-blue);border-color:var(--dp-blue);color:white;box-shadow:0 4px 14px rgba(9,71,128,.24);}
+[data-testid="stMain"] button:is([kind="primary"],[data-testid="stBaseButton-primary"]):disabled {background:var(--dp-soft);color:var(--dp-muted);border-color:var(--dp-line);box-shadow:none;}
+[data-testid="stMain"] button:is([kind="secondary"],[data-testid="stBaseButton-secondary"]), [data-testid="stMain"] [data-testid="stDownloadButton"] button {background:#fff;border-color:rgba(9,71,128,.25);color:var(--dp-blue);}
+[data-testid="stMain"] button:is([kind="secondary"],[data-testid="stBaseButton-secondary"]):hover:not(:disabled), [data-testid="stMain"] [data-testid="stDownloadButton"] button:hover {background:var(--dp-soft);border-color:var(--dp-blue);}
+[data-testid="stMain"] button:disabled {opacity:.7;cursor:not-allowed;}
 button:focus-visible, input:focus-visible, [role="combobox"]:focus-visible {outline:2px solid var(--dp-blue)!important;outline-offset:2px;}
 [data-testid="stMain"] [data-testid="stRadio"] [role="radiogroup"] {gap:6px;flex-wrap:wrap;}
-[data-testid="stMain"] [data-testid="stRadio"] [role="radiogroup"] label {background:#fff;border:1px solid var(--dp-line);border-radius:8px;padding:8px 13px;min-height:40px;}
-[data-testid="stMain"] [data-testid="stRadio"] [role="radiogroup"] label:has(input:checked) {background:#edf2f6;border-color:#a8b9ca;}
+[data-testid="stMain"] [data-testid="stRadio"] [role="radiogroup"] label {background:#fff;border:1px solid var(--dp-line);border-radius:9px;padding:8px 13px;min-height:40px;}
+[data-testid="stMain"] [data-testid="stRadio"] [role="radiogroup"] label:has(input:checked) {background:var(--dp-soft);border-color:var(--dp-blue);}
 [data-testid="stMain"] [data-testid="stRadio"] [role="radiogroup"] label:has(input:checked) p {color:var(--dp-blue);font-weight:650;}
-/* Keep the native input accessible; soften Streamlit's default red accent. */
 [data-testid="stRadio"] [role="radiogroup"] label:has(input:checked)>div:first-child {background-color:var(--dp-blue);border-color:var(--dp-blue);}
 [data-testid="stCheckbox"] label:has(input:checked)>div:first-child {background-color:var(--dp-blue);border-color:var(--dp-blue);}
-[data-testid="stMain"] [data-baseweb="input"], [data-testid="stMain"] [data-baseweb="select"] > div, [data-testid="stSidebar"] [data-baseweb="input"], [data-testid="stSidebar"] [data-baseweb="select"] > div, [data-testid="stMain"] [data-baseweb="textarea"] {background:#fff;border-color:#d8dee4;border-radius:8px;}
-[data-testid="stDataFrame"] {border:1px solid var(--dp-line);border-radius:10px;overflow:hidden;}
-[data-testid="stFileUploaderDropzone"] {background:#fff;border:1px dashed #a9b5c1;border-radius:10px;padding:16px;min-height:84px;}
-[data-testid="stMain"] h2,[data-testid="stMain"] h3 {color:var(--dp-ink);letter-spacing:-.025em;font-weight:650;}
-[data-testid="stMain"] h2 {font-size:1.32rem;}
-[data-testid="stMain"] h3 {font-size:1.12rem;}
-[data-testid="stMain"] [data-testid="stWidgetLabel"] p {font-weight:550;color:var(--dp-ink);font-size:.84rem;}
+[data-testid="stMain"] [data-baseweb="input"], [data-testid="stMain"] [data-baseweb="select"] > div, [data-testid="stSidebar"] [data-baseweb="input"], [data-testid="stSidebar"] [data-baseweb="select"] > div, [data-testid="stMain"] [data-baseweb="textarea"], [data-testid="stDateInput"] input, [data-testid="stNumberInput"] input {background:#fff;border-color:var(--dp-line);border-radius:9px;color:var(--dp-blue);}
+[data-testid="stDataFrame"] {border:1px solid var(--dp-line);border-radius:11px;overflow:hidden;}
+[data-testid="stFileUploaderDropzone"] {background:#fff;border:1px dashed rgba(9,71,128,.4);border-radius:12px;padding:18px;min-height:90px;}
+[data-testid="stMain"] h2,[data-testid="stMain"] h3 {color:var(--dp-blue);letter-spacing:-.025em;font-weight:680;}
+[data-testid="stMain"] h2 {font-size:1.38rem;}
+[data-testid="stMain"] h3 {font-size:1.18rem;}
+[data-testid="stMain"] [data-testid="stWidgetLabel"] p {font-weight:600;color:var(--dp-blue);font-size:.85rem;}
 [data-testid="stMain"] [data-testid="stCaptionContainer"] {color:var(--dp-muted);}
 [data-testid="stMain"] [data-baseweb="tab-list"] {gap:12px;flex-wrap:wrap;}
 [data-testid="stMain"] [data-baseweb="tab"] {font-weight:600;color:var(--dp-muted);}
 [data-testid="stMain"] [data-baseweb="tab"][aria-selected="true"] {color:var(--dp-blue);}
 [data-testid="stMain"] [data-baseweb="tab-highlight"] {background:var(--dp-orange);height:2px;}
-[data-testid="stAlert"] {border-radius:9px;}
-[data-testid="stExpander"] details {border-radius:9px;border-color:var(--dp-line);}
-.empty-state {border:1px solid var(--dp-line);border-radius:var(--dp-radius);background:#fff;padding:20px 22px;display:flex;align-items:center;gap:14px;text-align:left;margin:4px 0;}
-.empty-icon {width:34px;height:34px;border-radius:10px;background:#edf2f6;display:grid;place-items:center;color:var(--dp-blue);font-size:1.15rem;flex:none;}
-.empty-state strong {color:var(--dp-ink);font-size:.93rem;font-weight:650;}
-.empty-state p {color:var(--dp-muted);font-size:.83rem;margin:3px 0 0;line-height:1.45;}
-.report-total {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:#fff;color:var(--dp-ink);border:1px solid var(--dp-line);border-left:3px solid var(--dp-orange);border-radius:9px;padding:13px 17px;font-variant-numeric:tabular-nums;}
-.report-total span {font-size:.74rem;letter-spacing:.08em;font-weight:650;color:var(--dp-muted);}
+[data-testid="stAlert"] {border-radius:10px;}
+[data-testid="stExpander"] details {border-radius:10px;border-color:var(--dp-line);background:#fff;}
+.empty-state {border:1px solid var(--dp-line);border-radius:var(--dp-radius);background:#fff;padding:22px 24px;display:flex;align-items:center;gap:16px;text-align:left;margin:8px 0;}
+.empty-icon {width:40px;height:40px;border-radius:11px;background:var(--dp-soft);display:grid;place-items:center;color:var(--dp-blue);font-size:1.25rem;flex:none;}
+.empty-state strong {color:var(--dp-blue);font-size:.95rem;font-weight:680;}
+.empty-state p {color:var(--dp-muted);font-size:.85rem;margin:5px 0 0;line-height:1.5;}
+.report-total {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:#fff;color:var(--dp-blue);border:1px solid var(--dp-line);border-left:3px solid var(--dp-orange);border-radius:10px;padding:15px 18px;font-variant-numeric:tabular-nums;}
+.report-total span {font-size:.76rem;letter-spacing:.08em;font-weight:650;color:var(--dp-muted);}
 .report-total strong {color:var(--dp-blue);}
 .workflow-label {font-size:.73rem;color:var(--dp-muted);letter-spacing:.08em;font-weight:650;text-transform:uppercase;margin:8px 0 2px;}
-.flow-step{display:flex;align-items:center;gap:12px;margin:6px 0 2px;padding:10px 0;border-top:1px solid var(--dp-line);}
-.flow-step>span{display:grid;place-items:center;background:var(--dp-soft);color:var(--dp-blue);width:31px;height:31px;border-radius:8px;font-size:.78rem;font-weight:650;flex:none;}
-.flow-step strong{display:block;color:var(--dp-ink);font-size:.95rem;line-height:1.25;}
-.flow-step small{display:block;color:var(--dp-muted);font-size:.81rem;margin-top:3px;}
-[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"]>div, [data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"][style*="border"] {border-radius:var(--dp-radius);border-color:var(--dp-line);background:#fff;}
-.quick-action {display:flex;align-items:center;gap:10px;margin:0 0 4px;}
-.quick-action .qa-icon {width:33px;height:33px;display:grid;place-items:center;flex:none;border-radius:9px;background:var(--dp-soft);color:var(--dp-blue);}
-.quick-action .qa-icon svg {width:18px;height:18px;}
-.quick-action .qa-title {color:var(--dp-ink);font-size:.93rem;font-weight:650;line-height:1.3;}
-.quick-action .qa-caption {color:var(--dp-muted);font-size:.77rem;line-height:1.4;margin-top:3px;}
-@media(max-width:900px){.block-container{padding:2.4rem 1.2rem 1.5rem}.hero h1{font-size:1.65rem}[data-testid="stMetric"]{min-height:88px;padding:12px}.report-total{padding:10px}.top-context{gap:6px}.empty-state{padding:15px}}
+.flow-step{display:flex;align-items:center;gap:12px;margin:6px 0 2px;padding:12px 0;border-top:1px solid var(--dp-line);}
+.flow-step>span{display:grid;place-items:center;background:var(--dp-soft);color:var(--dp-blue);width:34px;height:34px;border-radius:9px;font-size:.8rem;font-weight:680;flex:none;}
+.flow-step strong{display:block;color:var(--dp-blue);font-size:.95rem;line-height:1.25;}
+.flow-step small{display:block;color:var(--dp-muted);font-size:.82rem;margin-top:3px;}
+[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"]>div, [data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"][style*="border"], [data-testid="stMain"] [data-testid="stVerticalBlock"][style*="border"] {border-radius:var(--dp-radius);border-color:var(--dp-line);background:#fff;}
+.quick-action {display:flex;align-items:center;gap:12px;margin:5px 0 10px;min-height:57px;}
+.quick-action .qa-icon {width:43px;height:43px;display:grid;place-items:center;flex:none;border-radius:11px;background:var(--dp-soft);color:var(--dp-blue);}
+.quick-action .qa-icon svg {width:23px;height:23px;}
+.quick-action.qa-confirm .qa-icon {color:var(--dp-orange);background:rgba(237,112,27,.09);}
+.quick-action .qa-title {color:var(--dp-blue);font-size:1rem;font-weight:680;line-height:1.35;}
+.quick-action .qa-caption {color:var(--dp-muted);font-size:.81rem;line-height:1.45;margin-top:4px;}
+.institutional-footer {text-align:center;border-top:1px solid var(--dp-line);padding:22px 8px 4px;margin-top:22px;color:var(--dp-blue);font-size:.81rem;line-height:1.5;}
+.institutional-footer::before {content:"";display:block;width:28px;height:3px;background:var(--dp-orange);border-radius:3px;margin:0 auto 11px;}
+.institutional-footer strong {font-weight:650;}
+.institutional-footer small {display:block;margin-top:5px;font-size:.72rem;color:var(--dp-muted);}
+@media(max-width:900px){[data-testid="stMain"] .block-container,[data-testid="stMainBlockContainer"]{padding:5.1rem 1.2rem 1.5rem!important}.hero h1{font-size:1.75rem}[data-testid="stMetric"]{min-height:100px;padding:15px}.report-total{padding:12px}.top-context{gap:8px}.empty-state{padding:17px}.institutional-footer{margin-top:12px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+/* Studio UI: white canvas, two corporate accents, native Streamlit actions. */
+[data-testid="stMain"] .block-container,[data-testid="stMainBlockContainer"]{padding-top:5.75rem!important;max-width:1530px;}
+[data-testid="stSidebar"] [data-testid="stSidebarUserContent"]{padding-top:2.2rem!important;}
+[data-testid="stSidebar"] [data-testid="stVerticalBlock"]{gap:.72rem;}
+[data-testid="stSidebar"] [data-testid="stMarkdownContainer"]:has(.side-label){min-height:24px;overflow:visible;}
+[data-testid="stSidebar"] [data-testid="stElementContainer"]:has(.side-label){min-height:24px;flex-shrink:0;}
+.brand{padding:4px 0 15px;min-height:65px;}
+.brand-mark{background:var(--dp-blue);border:none;width:44px;height:44px;box-shadow:0 5px 13px rgba(9,71,128,.15);}
+.brand-name{font-size:1.32rem;}
+.side-label{font-size:.68rem;line-height:1.5;padding:4px 0 5px;letter-spacing:.09em;}
+[data-testid="stSidebar"] [class*="st-key-nav54_"] button{min-height:44px;justify-content:flex-start!important;padding:.55rem .85rem;}
+[data-testid="stSidebar"] [class*="st-key-nav54_"] button>div{justify-content:flex-start!important;}
+[data-testid="stSidebar"] [class*="st-key-nav54_"] button p{text-align:left;}
+[data-testid="stSidebar"] .stButton button:is([kind="primary"],[data-testid="stBaseButton-primary"]){background:rgba(9,71,128,.075);border-color:transparent;box-shadow:inset 3px 0 var(--dp-orange);}
+.top-context{padding:10px 0 15px;margin:0 0 6px;}
+.hero h1{font-weight:720;font-size:clamp(1.65rem,2.6vw,2.25rem);}
+.home-heading{padding:4px 0 6px;}
+.home-heading .eyebrow{font-size:.69rem;font-weight:700;letter-spacing:.11em;color:var(--dp-blue);display:flex;align-items:center;gap:8px;margin-bottom:9px;}
+.home-heading .eyebrow:before{content:"";width:19px;height:3px;background:var(--dp-orange);border-radius:8px;}
+.home-heading h1{color:var(--dp-blue);font-size:clamp(1.75rem,2.7vw,2.35rem);line-height:1.17;letter-spacing:-.045em;font-weight:740;margin:0!important;padding:0!important;}
+.home-heading p{font-size:.91rem;color:var(--dp-muted);margin:9px 0 0!important;}
+.kpi-tile{position:relative;isolation:isolate;overflow:hidden;min-height:147px;box-sizing:border-box;background:#fff;border:1px solid var(--dp-line);border-radius:16px;padding:19px 20px 17px;box-shadow:0 5px 18px rgba(9,71,128,.055);transition:transform .18s ease,box-shadow .18s ease;}
+.kpi-tile:hover{transform:translateY(-2px);box-shadow:0 8px 24px rgba(9,71,128,.10);}
+.kpi-tile:after{content:"";position:absolute;z-index:-1;width:145px;height:145px;border:22px solid rgba(9,71,128,.045);border-radius:50%;right:-71px;bottom:-84px;pointer-events:none;}
+.kpi-tile.kpi-main{background:var(--dp-blue);border-color:var(--dp-blue);color:#fff;box-shadow:0 8px 20px rgba(9,71,128,.16);}
+.kpi-main:after{border-color:rgba(255,255,255,.09);width:170px;height:170px;right:-75px;bottom:-94px;}
+.kpi-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:11px;}
+.kpi-label{color:var(--dp-blue);font-size:.84rem;font-weight:650;line-height:1.3;}
+.kpi-symbol{display:grid;place-items:center;flex:none;width:36px;height:36px;border-radius:10px;background:rgba(9,71,128,.07);color:var(--dp-blue);}
+.kpi-symbol svg{width:21px;height:21px;}
+.kpi-main .kpi-symbol{background:rgba(255,255,255,.13);color:white;}
+.kpi-accent .kpi-symbol{background:rgba(237,112,27,.11);color:var(--dp-orange);}
+.kpi-accent{border-top:3px solid var(--dp-orange);padding-top:17px;}
+.kpi-value{font-size:clamp(1.65rem,2.6vw,2.5rem);font-weight:740;line-height:1.12;letter-spacing:-.045em;font-variant-numeric:tabular-nums;color:var(--dp-blue);overflow-wrap:anywhere;}
+.kpi-note{font-size:.75rem;color:var(--dp-muted);margin-top:8px;line-height:1.35;}
+.kpi-main .kpi-label,.kpi-main .kpi-value,.kpi-main .kpi-note{color:#fff;}
+.kpi-main .kpi-note{opacity:.85;}
+.section-line{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:10px 0 0;}
+.section-line h2{margin:0!important;padding:0!important;font-size:1.19rem!important;}
+.section-line span{color:var(--dp-muted);font-size:.75rem;}
+.quick-action{min-height:76px;align-items:flex-start;margin:2px 0 9px;}
+.quick-action .qa-icon{width:44px;height:44px;border-radius:12px;}
+.quick-action .qa-title{font-size:1rem;}
+.quick-action .qa-caption{font-size:.81rem;}
+[data-testid="stMain"] [class*="st-key-home_action_"]{border-radius:16px!important;border-color:var(--dp-line)!important;background:white!important;box-shadow:0 4px 15px rgba(9,71,128,.045);}
+[data-testid="stMain"] [class*="st-key-home_action_"] button{min-height:43px;}
+[data-testid="stMain"] [class*="st-key-home_action_confirm"] button:not(:disabled){border-color:rgba(237,112,27,.65);}
+.activity-panel{display:flex;align-items:center;gap:16px;flex-wrap:wrap;background:#fff;border:1px solid var(--dp-line);border-radius:15px;padding:18px 20px;}
+.activity-panel .activity-icon{flex:none;display:grid;place-items:center;width:42px;height:42px;color:var(--dp-blue);background:var(--dp-soft);border-radius:12px;}
+.activity-panel .activity-icon svg{width:23px;height:23px;}
+.activity-copy{flex:1;min-width:180px;}
+.activity-copy strong{display:block;color:var(--dp-blue);font-size:.94rem;}
+.activity-copy small{display:block;color:var(--dp-muted);font-size:.79rem;margin-top:5px;line-height:1.45;}
+.activity-value{font-weight:700;color:var(--dp-blue);font-size:1.35rem;letter-spacing:-.035em;}
+.activity-track{height:7px;background:rgba(9,71,128,.08);border-radius:20px;overflow:hidden;margin-top:9px;}
+.activity-track>div{height:100%;border-radius:20px;background:var(--dp-orange);}
+.institutional-footer{padding:22px 8px 7px;margin-top:25px;text-align:center;font-size:.82rem;}
+.institutional-footer small{font-size:.73rem;}
+@media(max-width:900px){[data-testid="stMain"] .block-container,[data-testid="stMainBlockContainer"]{padding-top:5.5rem!important;}.kpi-tile{padding:15px;min-height:133px}.kpi-accent{padding-top:13px}.kpi-value{font-size:1.9rem}.quick-action{min-height:65px}.section-line{flex-wrap:wrap}.activity-panel{padding:15px;gap:12px;}}
+@media(max-width:600px){.kpi-tile{min-height:118px}.activity-copy{min-width:125px}.top-context{padding-bottom:11px}.home-heading h1{font-size:1.65rem}}
+
+[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"]:has([class*="st-key-home_action_"]), [data-testid="stMain"] [data-testid="stVerticalBlock"][style*="border"]:has([class*="st-key-home_action_"]){border-radius:16px!important;background:#fff!important;box-shadow:0 4px 15px rgba(9,71,128,.045);}
+[data-testid="stMain"] [class*="st-key-home_action_"]{border:none!important;box-shadow:none!important;background:transparent!important;}
 </style>""", unsafe_allow_html=True)
 
 
@@ -2120,42 +2196,67 @@ def quick_action(kind, title, detail):
         'stock':'<path d="M3 7l9-4 9 4v10l-9 4-9-4V7Z"/><path d="m3 7 9 4 9-4M12 11v10M7.5 5l9 4"/>',
         'plan':'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18M8 15h2m4 0h2"/>',
         'confirm':'<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1M8 13l3 3 5-6"/>'}
-    st.markdown(f'<div class="quick-action"><span class="qa-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{paths[kind]}</svg></span><div><div class="qa-title">{html.escape(title)}</div><div class="qa-caption">{html.escape(detail)}</div></div></div>',unsafe_allow_html=True)
+    st.markdown(f'<div class="quick-action qa-{kind}"><span class="qa-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{paths[kind]}</svg></span><div><div class="qa-title">{html.escape(title)}</div><div class="qa-caption">{html.escape(detail)}</div></div></div>',unsafe_allow_html=True)
+
+
+def home_icon56(kind):
+    paths={
+        'stock':'<path d="M3 7l9-4 9 4v10l-9 4-9-4V7Z"/><path d="m3 7 9 4 9-4M12 11v10M7.5 5l9 4"/>',
+        'plan':'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18M8 15h2m4 0h2"/>',
+        'confirm':'<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1M8 13l3 3 5-6"/>',
+        'activity':'<path d="M3 12h4l3-7 4 14 3-7h4"/>'}
+    return f'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{paths[kind]}</svg>'
+
+
+def home_metric56(kind,label,value,note,style=''):
+    st.markdown(f'<div class="kpi-tile {style}"><div class="kpi-top"><span class="kpi-label">{html.escape(label)}</span><span class="kpi-symbol">{home_icon56(kind)}</span></div><div class="kpi-value">{html.escape(fmt(value))}</div><div class="kpi-note">{html.escape(note)}</div></div>',unsafe_allow_html=True)
 
 
 def show_home_simple(data,scope):
-    left,right=st.columns([2.5,1],gap='medium')
+    left,right=st.columns([2.6,1],gap='large')
     with left:
-        header('Resumen de incubación','Inventario y control de cargas.')
+        st.markdown('<div class="home-heading"><div class="eyebrow">CENTRO DE OPERACIONES</div><h1>Resumen de incubación</h1><p>Inventario y control de cargas en un solo lugar.</p></div>',unsafe_allow_html=True)
     day=right.date_input('Fecha de consulta',now().date(),max_value=now().date(),format='DD/MM/YYYY',key='home51_date')
     inv=filtered_inventory(data,day,scope)
     plans=[p for p in latest_plans(data,scope) if p['fecha_carga']==day.isoformat()]
     moves=[m for m in data['movimientos'] if (scope=='REG' or m['planta']==scope) and txt(m['fecha_movimiento'])[:10]==day.isoformat()]
-    a,b,c=st.columns(3)
-    a.metric('Stock HI al corte',fmt(sum(r['saldo'] for r in inv)))
-    b.metric('Programado del día',fmt(sum(number(p['cantidad']) for p in plans)))
-    c.metric('Cargado del día',fmt(sum(number(m['cantidad']) for m in moves if m['tipo']=='CARGA')))
+    stock=sum(r['saldo'] for r in inv)
+    planned=sum(number(p['cantidad']) for p in plans)
+    loaded=sum(number(m['cantidad']) for m in moves if m['tipo']=='CARGA')
+    a,b,c=st.columns(3,gap='medium')
+    with a: home_metric56('stock','Stock HI al corte',stock,f'{stock/HI_CAJA:,.2f} cajas equivalentes','kpi-main')
+    with b: home_metric56('plan','Programado del día',planned,f'{len(plans)} líneas programadas')
+    with c: home_metric56('confirm','Cargado del día',loaded,'Huevos con carga real registrada','kpi-accent')
     if any(r['saldo']<0 for r in inv): st.error('Hay saldos negativos. Revisa Auditoría antes de registrar nuevas operaciones.')
     pending=pending_transfer_lines(data,day,scope)
     if pending: st.warning(f'{fmt(sum(r["pendiente"] for r in pending))} HI en tránsito, pendientes de recepción.')
-    st.subheader('Operación diaria')
-    a,b,c=st.columns(3)
+    st.markdown('<div class="section-line"><h2>Operación diaria</h2><span>Accesos directos</span></div>',unsafe_allow_html=True)
+    a,b,c=st.columns(3,gap='medium')
     with a:
         with st.container(border=True):
-            quick_action('stock','Stock HI','Actualiza el inventario.')
-            st.button('Importar stock',use_container_width=True,on_click=go_page,args=('Stock HI','Importar Excel'))
+            quick_action('stock','Stock HI','Importa o actualiza tus existencias.')
+            st.button('Importar stock',type='primary',key='home_action_stock',use_container_width=True,on_click=go_page,args=('Stock HI','Importar Excel'))
     with b:
         with st.container(border=True):
-            quick_action('plan','Programación','Importa el plan de cargas.')
-            st.button('Importar programación',use_container_width=True,on_click=go_page,args=('Cargas','Importar Excel'))
+            quick_action('plan','Programación','Carga el plan de Planeamiento.')
+            st.button('Importar programación',key='home_action_plan',use_container_width=True,on_click=go_page,args=('Cargas','Importar Excel'))
     with c:
         with st.container(border=True):
-            quick_action('confirm','Carga real','Registra la ejecución.')
-            st.button('Confirmar carga',use_container_width=True,on_click=go_page,args=('Cargas','Confirmar carga'))
-    if not inv and not plans and not moves:
-        empty_state('Sin actividad en la fecha seleccionada','Importa el stock y la programación para comenzar, o selecciona otra fecha.')
+            quick_action('confirm','Carga real','Registra la ejecución en incubadora.')
+            st.button('Confirmar carga',key='home_action_confirm',use_container_width=True,on_click=go_page,args=('Cargas','Confirmar carga'))
+    if planned>0:
+        # Only confirmed movements attached to the current version of each plan count as execution.
+        done=executed(data)
+        confirmed=sum(min(max(0,done.get(p['id_plan'],0)),number(p['cantidad'])) for p in plans)
+        pct=100*confirmed/planned
+        detail=f'{fmt(confirmed)} de {fmt(planned)} HI confirmados de la programación · {fmt(planned-confirmed)} pendientes.'
+        st.markdown(f'<div class="activity-panel"><span class="activity-icon">{home_icon56("activity")}</span><div class="activity-copy"><strong>Avance de la programación</strong><small>{html.escape(detail)}</small><div class="activity-track" role="progressbar" aria-label="Avance de la programación" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{pct:.1f}"><div style="width:{pct:.2f}%"></div></div></div><div class="activity-value">{pct:.1f}%</div></div>',unsafe_allow_html=True)
+    elif not inv and not plans and not moves:
+        st.markdown(f'<div class="activity-panel"><span class="activity-icon">{home_icon56("activity")}</span><div class="activity-copy"><strong>Todo listo para comenzar</strong><small>Importa el stock y la programación, o consulta una fecha con registros.</small></div></div>',unsafe_allow_html=True)
         return
-    st.subheader('Resumen por planta')
+    else:
+        st.markdown(f'<div class="activity-panel"><span class="activity-icon">{home_icon56("activity")}</span><div class="activity-copy"><strong>Sin programación para esta fecha</strong><small>El stock se mantiene disponible para consulta. Puedes importar un plan cuando lo recibas.</small></div></div>',unsafe_allow_html=True)
+    st.markdown('<div class="section-line"><h2>Resumen por planta</h2></div>',unsafe_allow_html=True)
     rows=[]
     for p in PLANTAS:
         if scope not in ('REG',p): continue
@@ -2227,12 +2328,14 @@ def main():
     next_view=st.session_state.pop('next_view53',None)
     if next_view: go_page(*next_view)
     with st.sidebar:
-        st.markdown('<div class="brand"><div class="brand-mark"><svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 4c-5 0-10 9-10 16a10 10 0 0 0 20 0c0-7-5-16-10-16Z" stroke="#094780" stroke-width="1.8"/><path d="m11 20 3 3 7-7" stroke="#ed701b" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div><div class="brand-name">IncubaTrack</div><div class="brand-sub">DON POLLO · INCUBACIÓN</div></div></div>',unsafe_allow_html=True)
+        st.markdown('<div class="brand"><div class="brand-mark"><svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 4c-5 0-10 9-10 16a10 10 0 0 0 20 0c0-7-5-16-10-16Z" stroke="#ffffff" stroke-width="1.8"/><path d="m11 20 3 3 7-7" stroke="#ed701b" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div><div class="brand-name">IncubaTrack</div><div class="brand-sub">DON POLLO · INCUBACIÓN</div></div></div>',unsafe_allow_html=True)
         st.markdown('<div class="side-label">OPERACIONES</div>',unsafe_allow_html=True)
         st.session_state.setdefault('main_nav53','Inicio')
-        for label in ('Inicio','Importar','Confirmar','Consultar'):
+        nav_icons={'Inicio':':material/home:', 'Importar':':material/upload_file:', 'Confirmar':':material/task_alt:', 'Consultar':':material/table_view:'}
+        supports_icon='icon' in inspect.signature(st.button).parameters
+        for label, icon in nav_icons.items():
             selected=(st.session_state['main_nav53']==label and not st.session_state.get('admin_view'))
-            st.button(label,key='nav54_'+label,type='primary' if selected else 'secondary',use_container_width=True,on_click=go_page,args=(label,))
+            st.button(label,key='nav54_'+label,type='primary' if selected else 'secondary',use_container_width=True,on_click=go_page,args=(label,),**({'icon':icon} if supports_icon else {}))
         st.divider()
         st.markdown('<div class="side-label">CONTEXTO DE TRABAJO</div>',unsafe_allow_html=True)
         scope=st.selectbox('Planta', ['REG','PUC','TAR','LOR'],format_func=lambda p:'Todas las plantas' if p=='REG' else PLANTAS[p],key='global_plant')
@@ -2240,9 +2343,10 @@ def main():
         if st.button('Actualizar datos',use_container_width=True):
             read_sheets.clear(); st.session_state['refresh_requested']=True
         with st.expander('Más herramientas',expanded=False):
+            st.caption('Evita operaciones simultáneas sobre las mismas partidas.')
             for label in ['Movimientos de inventario','Carga manual','Catálogos y reglas','Auditoría','Trazabilidad','Migrar versión 4']:
                 st.button(label,key='admin_'+label,use_container_width=True,on_click=set_admin,args=(label,))
-        st.caption('Control de Gestión · 5.4')
+        st.caption('IncubaTrack · 5.6')
     try:
         with st.spinner('Consultando datos de Incubación…'):
             setup()
@@ -2252,6 +2356,7 @@ def main():
         friendly_error(exc,reading=True)
         if st.button('Reintentar conexión',type='primary'):
             read_sheets.clear(); setup.clear(); workbook.clear(); st.rerun()
+        st.markdown('<footer class="institutional-footer"><strong>Desarrollado por Gerencia de Planeamiento Estratégico</strong><small>Grupo Don Pollo</small></footer>',unsafe_allow_html=True)
         st.stop()
     context_bar(data,scope)
     if st.session_state.pop('refresh_requested',False):
@@ -2282,7 +2387,7 @@ def main():
             elif page=='Consultar': show_consult53(data,scope)
     except Exception as exc:
         friendly_error(exc)
-    st.caption('Don Pollo · Control de Gestión | Evita operaciones simultáneas sobre las mismas partidas.')
+    st.markdown('<footer class="institutional-footer"><strong>Desarrollado por Gerencia de Planeamiento Estratégico</strong><small>Grupo Don Pollo</small></footer>',unsafe_allow_html=True)
 
 
 if __name__=='__main__':
