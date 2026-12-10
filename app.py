@@ -466,6 +466,11 @@ def cell_value(v):
 
 
 def batch_write(groups, book=None, sheet_map=None):
+    if practice_active():
+        if book is not None or sheet_map is not None:
+            raise RuntimeError("El modo práctica no admite conexiones de escritura reales.")
+        practice_write(groups)
+        return
     book = book if book is not None else workbook()
     sheet_map = sheet_map if sheet_map is not None else setup()
     physical_rows = defaultdict(list)
@@ -516,6 +521,8 @@ def read_sheets():
 
 
 def read_fresh():
+    if practice_active():
+        return practice_data()
     read_sheets.clear()
     return read_sheets()
 
@@ -535,10 +542,15 @@ def pending_id(k, prefix="OP"):
 def reset_id(k):
     st.session_state.pop("token_" + k, None)
     st.session_state["editor_version"] = st.session_state.get("editor_version", 0) + 1
-    read_sheets.clear()
+    if not practice_active():
+        read_sheets.clear()
 
 
 def result(msg, next_view=None, report=None):
+    if practice_active():
+        msg = "Práctica: " + msg
+        st.session_state["practice_last_action"] = msg
+        next_view = None
     st.session_state["notice"] = msg
     if next_view:
         st.session_state["next_view53"] = next_view
@@ -1223,6 +1235,9 @@ def frame(rows, height=430):
 
 
 def csv_download(label, rows, filename):
+    if practice_active():
+        label = label + " (práctica)"
+        filename = "DEMO_" + filename
     if isinstance(rows, pd.DataFrame):
         d = rows
     else:
@@ -1989,6 +2004,9 @@ def local_quality(path, modified, size): return quality_index(Path(path).read_by
 
 
 def quality_widget(key):
+    if practice_active():
+        st.caption('Maestro de granjas de ejemplo · solo para práctica.')
+        return practice_quality()
     index = st.session_state.get('quality_index_session', {})
     with st.expander('Granja de origen · maestro de reproductoras',expanded=False):
         st.caption('Cruce por Lote PR (A) y Granja (AC). Los años ambiguos requieren confirmación.')
@@ -2129,6 +2147,7 @@ def show_stock_import(data,scope):
     steps=st.empty(); import_steps60(steps,1)
     file_intro60('Inventario de huevos incubables','Excel de Incubación · hoja Stock · XLSX o XLSM')
     upload=st.file_uploader('Selecciona el Excel de stock HI (hoja Stock)',type=['xlsx','xlsm'],key='stock5_file_'+str(st.session_state.get('confirm_epoch',0)))
+    upload = practice_upload(upload, 'stock')
     if not upload:
         st.caption('Archivo esperado: STOCK DE HI · hoja Stock. La planta se detecta automáticamente si está identificada en el archivo.')
         return
@@ -2160,6 +2179,7 @@ def show_stock_import(data,scope):
     context=(plant,wh,cutoff,hashlib.sha256(upload.getvalue()).hexdigest(),tuple(sorted(resolved.items())))
     preview=[{'Fila':r['fila'],'Lote':r['lote'],'Lote PR':resolved[(r['base'],r['anio'])][0],'Granja':resolved[(r['base'],r['anio'])][1] or 'Sin resolver','Postura':r['postura'],'Llegada':r['llegada'],'HI':r['cantidad'],'Incluido':parse_date(r['llegada'])<=cutoff} for r in rows]
     workflow_step('02','Validar','Verifica cantidades, fecha de corte y lotes.')
+    practice_hint('Revisa los HI incluidos y la fecha efectiva. La vista previa aún no modifica el saldo de práctica.')
     frame([{k:r[k] for k in ('Lote','Granja','Postura','Llegada','HI','Incluido')} for r in preview],320)
     with st.expander('Detalle de validación y exportación'):
         frame(preview,260)
@@ -2192,6 +2212,7 @@ def show_stock_import(data,scope):
         return
     import_steps60(steps,3)
     workflow_step('03','Confirmar','Guarda el saldo físico solo después de revisar el corte.')
+    practice_hint('Marca la confirmación y pulsa Registrar apertura de stock. En este recorrido el botón guarda únicamente en memoria.')
     doc=upload.name
     operator=operation_operator('stock5_resp_'+plant)
     missing=sum(1 for r in eligible if not resolved[(r['base'],r['anio'])][1])
@@ -2304,6 +2325,7 @@ def show_planning(data,scope,mode=None):
         steps=st.empty(); import_steps60(steps,1)
         file_intro60('Programación de carga','Excel de Planeamiento · hoja TD · XLSX o XLSM')
         upload=st.file_uploader('PROGRAMACIÓN CARGA H.I. · hoja TD',type=['xlsx','xlsm'],key='plan5_file_'+str(st.session_state.get('confirm_epoch',0)))
+        upload = practice_upload(upload, 'plan')
         if not upload:
             st.caption('Archivo esperado: PROGRAMACIÓN CARGA H.I. · hoja TD. No se descontará inventario al importar.')
             return
@@ -2322,6 +2344,7 @@ def show_planning(data,scope,mode=None):
         resolved=choose_quality(rows,index,'plan5_q')
         preview=[{**r,'lote_pr':resolved[(r['base'],r['anio'])][0],'granja':resolved[(r['base'],r['anio'])][1]} for r in rows]
         workflow_step('02','Validar','Revisa las fechas completas y el total de Planeamiento.')
+        practice_hint('Comprueba las cantidades por lote. Guardar programación no descuenta HI, ni siquiera en la práctica.')
         a,b,c=st.columns(3); a.metric('HI programados',fmt(sum(r['cantidad'] for r in rows))); b.metric('Líneas',len(rows)); c.metric('Sin incubadora',sum(not r['incubadora'] for r in rows))
         frame([{'Planta':PLANTAS[r['planta']],'Fecha carga':r['fecha_carga'],'Lote':r['lote'],'Edad':r['edad_repro'],'F. postura':r['fecha_postura'],'Carga HI':r['cantidad'],'Incubadora':r['incubadora'] or 'Pendiente'} for r in preview],390)
         with st.expander('Detalle de granjas y trazabilidad'):
@@ -2371,6 +2394,7 @@ def show_planning(data,scope,mode=None):
         st.button('Consultar reporte de carga',type='primary',on_click=go_page,args=('Cargas','Vista final'),key='done53_report')
         return
     workflow_step('02','Validar y confirmar','Selecciona la línea que realmente ingresó a la incubadora.')
+    practice_hint('Selecciona una línea pendiente. Puedes cambiar la cantidad real, siempre dentro del stock compatible.')
     mapping={p['id_plan']:p for p in pending}
     pid=st.selectbox('Línea programada',list(mapping),format_func=lambda k:f'{mapping[k]["fecha_carga"]} · {PLANTAS[mapping[k]["planta"]]} · Lote {mapping[k]["lote"]} · {mapping[k]["fecha_postura"]} · {fmt(number(mapping[k]["cantidad"])-done[k])} HI · línea {mapping[k]["fila_excel"]}',key=context_key('plan5_line',scope,chosen,tuple(mapping)))
     p=mapping[pid]; plant=p['planta']; warehouses=plant_warehouses(data,plant); machines=active_machines(data,plant)
@@ -2400,6 +2424,7 @@ def show_planning(data,scope,mode=None):
         return
     if cap<pending_qty: st.warning(f'Carga parcial disponible: {fmt(cap)} de {fmt(pending_qty)} HI pendientes.')
     qty=st.number_input('HI realmente cargados',min_value=1,max_value=int(cap),value=int(cap),step=1,key=confirm_key('plan5_qty',pid,wh,actual,cap))
+    practice_hint('Para ensayar, escribe DEMO-001 como orden, confirma y pulsa el botón de carga. Observa cómo cambia el saldo de ejemplo.')
     doc=st.text_input('Orden o acta de carga',placeholder='Número de documento',key=confirm_key('plan5_real_doc',pid)); operator=operation_operator('plan5_real_resp_'+pid)
     sure=st.checkbox('Confirmo que esta cantidad fue realmente cargada y autorizo consumir las partidas compatibles en orden de llegada.',key=confirm_key('plan5_real_sure',pid,wh,machine,actual,qty,doc,operator,sub))
     if st.button('Confirmar carga y descontar HI',type='primary',disabled=not sure or not doc.strip() or not operator.strip(),key='plan5_real_save_'+pid,use_container_width=True):
@@ -2768,7 +2793,7 @@ def show_moves_simple(data,scope,view=None):
 
 
 # Manual en vivo: navega a las pantallas reales mediante los mismos callbacks.
-# El recorrido solo cambia estado de navegación, nunca registra operaciones.
+# El recorrido utiliza formularios reales con almacenamiento temporal aislado.
 GUIDE_STEPS = (
     ("Inicio y contexto", "Inicio", None,
      "Abre el menú lateral (en el celular, pulsa »). En Planta elige tu sede y escribe tu nombre en Responsable. En Inicio, Fecha de consulta cambia el corte; Stock HI es el saldo disponible, Programado es el plan del día y Cargado son las salidas reales.",
@@ -2802,59 +2827,290 @@ GUIDE_STEPS = (
      "En Parámetros consulta los límites regionales de 7, 9 y 12 días. Agrega máquinas o almacenes solo si existen físicamente."),
     ("Auditoría", "Auditoría", None,
      "Abre Incidencias para revisar inconsistencias y saldos negativos. Libro de movimientos y Conteos permiten contrastar el historial con los registros físicos.",
-     "Si encuentras una incidencia, coordina su revisión antes de repetir operaciones. El manual no corrige ni elimina registros."),
+     "Si encuentras una incidencia, coordina su revisión antes de repetir operaciones. En práctica, los registros de ejemplo se descartan al salir."),
     ("Trazabilidad", "Trazabilidad", None,
      "Busca el lote, documento o partida y selecciona Partida. Revisa la cadena de procedencia, los movimientos y las partidas derivadas en otras plantas.",
      "Finaliza el manual. Puedes volver a activarlo desde el menú lateral siempre que lo necesites."),
 )
 
 
+# ------------------- Escuela de IncubaTrack: práctica aislada -------------------
+# Todas las pantallas usan los mismos formularios y reglas. Solo cambia el destino
+# de datos: una copia ficticia por sesión, nunca la caché compartida de Sheets.
+def practice_active():
+    return bool(st.session_state.get("practice_active", False))
+
+
+def practice_quality():
+    year = st.session_state["practice_day"].year
+    return {"237": [(f"{year}-237", "Granja DEMO")],
+            "238": [(f"{year}-238", "Granja DEMO")]}
+
+
+def practice_data():
+    import copy
+    if not practice_active() or "practice_db" not in st.session_state:
+        raise RuntimeError("No hay una sesión de práctica válida.")
+    return copy.deepcopy(st.session_state["practice_db"])
+
+
+def practice_write(groups):
+    if not practice_active():
+        raise RuntimeError("La práctica no está activa.")
+    data = practice_data()
+    for kind, rows in groups.items():
+        if kind not in TABLAS:
+            raise ValueError("Tipo de registro de práctica no reconocido.")
+        data[kind].extend(fields(kind, row) for row in rows)
+    data["_read_at"] = stamp()
+    st.session_state["practice_db"] = data
+    st.session_state["practice_write_count"] = st.session_state.get("practice_write_count", 0) + 1
+
+
+def practice_blank():
+    data = blank()
+    data["plantas"] = [fields("plantas", {"id_planta":p,"nombre":n,"activo":"SI"}) for p,n in PLANTAS.items()]
+    data["almacenes"] = [fields("almacenes", {"id_almacen":f"ALM-{p}","id_planta":p,"nombre":"Almacén principal","activo":"SI","creado_en":stamp()}) for p in PLANTAS]
+    data["maquinas"], _ = puc_catalog_seed([])
+    # Las máquinas de otras plantas no se inventan ni se crean en el catálogo real.
+    data["_read_at"] = stamp()
+    return data
+
+
+def guide_intro():
+    st.session_state["practice_intro"] = True
+
+
+def guide_cancel_intro():
+    st.session_state.pop("practice_intro", None)
+
+
+def guide_start():
+    # Se preserva el contexto real, pero se descartan los borradores (aviso previo).
+    keep = {k:st.session_state[k] for k in ("global_plant","operador","main_nav53","admin_view","import_kind53","consult_kind53","quality_index_session") if k in st.session_state}
+    for k in list(st.session_state.keys()):
+        del st.session_state[k]
+    st.session_state.update({"practice_active":True,"practice_restore":keep,
+        "practice_day":now().date(),"practice_db":practice_blank(),"practice_write_count":0,
+        "global_plant":"PUC","operador":"Operador de práctica","live_guide_step":0,
+        "practice_visited":[],"practice_reviewed":[],"practice_samples":{}})
+    go_page("Inicio")
+
+
 def guide_close():
-    st.session_state.pop("live_guide_step", None)
+    if not practice_active():
+        st.session_state.pop("live_guide_step", None)
+        guide_cancel_intro()
+        return
+    restore = dict(st.session_state.get("practice_restore", {}))
+    for k in list(st.session_state.keys()):
+        del st.session_state[k]
+    st.session_state.update(restore)
+    st.session_state.setdefault("main_nav53", "Inicio")
+    st.session_state["notice"] = "Práctica finalizada. No se enviaron operaciones de práctica a Google Sheets."
+
+
+def show_practice_intro():
+    header("Manual en vivo", "Aprende haciendo, en las mismas pantallas de IncubaTrack.")
+    st.info("Entrarás a un ambiente de práctica con datos ficticios. Los botones de guardar funcionan, pero las operaciones solo se conservan en esta sesión. Al salir, se descartan. Los borradores reales sin guardar también se descartan al iniciar.")
+    st.markdown("**Tu primera misión:** abre el stock de ejemplo, importa la programación, confirma una carga y consulta el reporte. También puedes explorar las demás herramientas.")
+    a,b=st.columns(2)
+    a.button("Comenzar práctica",key="practice_begin",type="primary",on_click=guide_start,use_container_width=True)
+    b.button("Volver a la operación",key="practice_cancel",on_click=guide_cancel_intro,use_container_width=True)
+
+
+def practice_xlsx(sheet, rows):
+    # XLSX mínimo válido (sin macros ni dependencias adicionales).
+    ns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    rel="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    root=ET.Element("worksheet",{"xmlns":ns}); sd=ET.SubElement(root,"sheetData")
+    for i, values in enumerate(rows,1):
+        row=ET.SubElement(sd,"row",{"r":str(i)})
+        for col,value in values.items():
+            cell=ET.SubElement(row,"c",{"r":f"{col}{i}","t":"inlineStr"})
+            ET.SubElement(ET.SubElement(cell,"is"),"t").text=str(value)
+    buf=io.BytesIO()
+    with zipfile.ZipFile(buf,"w",zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml",'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>')
+        z.writestr("_rels/.rels",f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+        z.writestr("xl/workbook.xml",f'<workbook xmlns="{ns}" xmlns:r="{rel}"><sheets><sheet name="{sheet}" sheetId="1" r:id="rId1"/></sheets></workbook>')
+        z.writestr("xl/_rels/workbook.xml.rels",f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{rel}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
+        z.writestr("xl/worksheets/sheet1.xml",ET.tostring(root,encoding="utf-8",xml_declaration=True))
+    return buf.getvalue()
+
+
+def practice_sample(kind):
+    day=st.session_state["practice_day"]
+    fp=(day-timedelta(days=7)).isoformat()
+    fp2=(day-timedelta(days=13)).isoformat()
+    if kind=="stock":
+        return practice_xlsx("Stock",[{"A":"FECHA ACTUALIZACIÓN:","B":day.isoformat()},
+            {"A":"PI PUCACACA"},{"A":"LOTE","B":"FECHA DE POSTURA","C":"CANTIDAD","F":"FECHA LLEGADA"},
+            {"A":237,"B":fp,"C":7200,"F":(day-timedelta(days=2)).isoformat()},
+            {"A":238,"B":fp2,"C":3600,"F":(day-timedelta(days=3)).isoformat()},
+            {"A":"TOTAL","C":10800}])
+    return practice_xlsx("TD",[{"A":"Planta","B":"Día de carga","C":"Lote Reproductora","D":"Genética","E":"Edad Reproductora","F":"Fecha Postura","H":"Carga HI","L":"Incubadora"},
+        {"A":"Pucacaca","B":day.isoformat(),"C":237,"D":"Ross","E":37,"F":fp,"H":3600,"L":"PUC-INC-01"},
+        {"C":238,"E":40,"F":fp2,"H":1800,"L":"PUC-INC-02"},
+        {"A":"Total general","H":5400}])
+
+
+def practice_sample_select(kind):
+    st.session_state["practice_samples"]={**st.session_state.get("practice_samples",{}),kind:True}
+
+
+def practice_upload(upload, kind):
+    if not practice_active(): return upload
+    # En el manual se permite utilizar archivos propios, pero siempre son datos
+    # de práctica; el ejemplo incorporado evita descargar/reimportar en móvil.
+    if upload is not None: return upload
+    st.button("Usar Excel de ejemplo",key="practice_sample_"+kind,on_click=practice_sample_select,args=(kind,),use_container_width=True)
+    if not st.session_state.get("practice_samples",{}).get(kind): return None
+    file=io.BytesIO(practice_sample(kind)); file.name="DEMO_"+kind.upper()+".xlsx"
+    st.caption("Ejemplo cargado: "+file.name+" · solo práctica")
+    return file
+
+
+def practice_prepare():
+    """Preparar datos ficticios faltantes para quien salta etapas. No toca Sheets."""
+    data=practice_data(); day=st.session_state["practice_day"]
+    idx=practice_quality()
+    if not data["partidas"]:
+        rows,_,issues=read_stock_excel(practice_sample("stock"))
+        if issues: raise ValueError("Ejemplo de stock no válido.")
+        resolved={(r["base"],r["anio"]):idx[r["base"]][0] for r in rows}
+        practice_write(opening_stock(data,rows,resolved,"PUC","ALM-PUC",day,"DEMO_STOCK.xlsx","Operador de práctica",False))
+    data=practice_data()
+    if not data["planes"]:
+        rows,issues=read_plan_excel(practice_sample("plan"))
+        if issues: raise ValueError("Ejemplo de programación no válido.")
+        resolved={(r["base"],r["anio"]):idx[r["base"]][0] for r in rows}
+        practice_write({"planes":plan_groups(data,rows,resolved,"DEMO_PLAN.xlsx","Operador de práctica")})
+
+
+def practice_hint(message):
+    if practice_active():
+        st.markdown('<div class="practice-hint"><strong>Tu siguiente acción</strong><br>'+html.escape(message)+'</div>',unsafe_allow_html=True)
 
 
 def guide_go(index):
-    index = max(0, min(len(GUIDE_STEPS)-1, int(index)))
-    st.session_state["live_guide_step"] = index
-    _, page, sub, _, _ = GUIDE_STEPS[index]
-    if page in ("Carga manual", "Movimientos de inventario", "Catálogos y reglas", "Auditoría", "Trazabilidad"):
+    index=max(0,min(len(GUIDE_STEPS)-1,int(index)))
+    st.session_state["live_guide_step"]=index
+    _,page,sub,_,_=GUIDE_STEPS[index]
+    if page in ("Carga manual","Movimientos de inventario","Catálogos y reglas","Auditoría","Trazabilidad"):
         set_admin(page)
     else:
-        go_page(page, sub)
+        go_page(page,sub)
+    if index==7:
+        st.session_state["final_mode"]="Real"
 
 
-def guide_on_target(page, sub):
-    admin = st.session_state.get("admin_view", "")
-    if page in ("Carga manual", "Movimientos de inventario", "Catálogos y reglas", "Auditoría", "Trazabilidad"):
-        return admin == page
-    if admin or st.session_state.get("main_nav53", "Inicio") != page:
-        return False
-    if page == "Importar": return st.session_state.get("import_kind53", "Stock HI") == sub
-    if page == "Consultar": return st.session_state.get("consult_kind53", "Stock HI") == sub
+def guide_on_target(page,sub):
+    admin=st.session_state.get("admin_view","")
+    if page in ("Carga manual","Movimientos de inventario","Catálogos y reglas","Auditoría","Trazabilidad"):
+        return admin==page
+    if admin or st.session_state.get("main_nav53","Inicio")!=page: return False
+    if page=="Importar": return st.session_state.get("import_kind53","Stock HI")==sub
+    if page=="Consultar": return st.session_state.get("consult_kind53","Stock HI")==sub
     return True
 
 
-def live_guide():
-    if "live_guide_step" not in st.session_state: return
-    i = max(0, min(len(GUIDE_STEPS)-1, st.session_state["live_guide_step"]))
-    title, page, sub, instruction, verification = GUIDE_STEPS[i]
-    supports_key = "key" in inspect.signature(st.container).parameters
-    with st.container(border=True, **({"key":"live_guide_panel"} if supports_key else {})):
+def guide_follow_route():
+    # Los clics en los accesos REALES también desplazan el recorrido.
+    current=next((i for i,(_,p,s,_,_) in enumerate(GUIDE_STEPS) if guide_on_target(p,s)),None)
+    if current is not None:
+        st.session_state["live_guide_step"]=current
+        st.session_state["practice_visited"]=sorted(set(st.session_state.get("practice_visited",[]))|{current})
+
+
+# Controles concretos, con claves de widgets existentes (sin inyección de JS).
+GUIDE_TARGETS=(
+    ("global_plant","operador","home_action_stock"),
+    ("stock5_file_","practice_sample_stock","stock5_cut_","stock5_ok_","stock5_save"),
+    ("plan5_file_","practice_sample_plan","plan5_days_","plan5_sure_","plan5_save"),
+    ("plan53_day_","plan5_line_","plan5_machine_","plan5_qty_","plan5_real_doc_","plan5_real_sure_","plan5_real_save_"),
+    ("load_date","load_doc","touch_parts_load_","editor_load_","load_ok_"),
+    ("moves_view51",),
+    ("stock51_day","stock51_search"),
+    ("final_mode","final_date_","final_plant"),
+    ("moves51_kind","moves51_search"),
+    ("mach_pl","wh_pl"),
+    (),
+    ("trace_select",),
+)
+GUIDE_ACTIONS=(
+    "Pulsa Importar stock en Operación diaria para comenzar.",
+    "Pulsa Usar Excel de ejemplo, comprueba el corte y registra el saldo de 10,800 HI.",
+    "Pulsa Usar Excel de ejemplo y guarda la programación de 5,400 HI.",
+    "Elige una línea, escribe una orden DEMO-001, marca la confirmación y registra una carga.",
+    "Elige una máquina y una partida; ensaya una carga fuera de programación si lo deseas.",
+    "Selecciona Ingreso, Transferencia, Baja / ajuste o Conteo físico para conocer el formulario.",
+    "Prueba buscar el lote 238. Observa sus días de almacenamiento y el estado Crítico.",
+    "Selecciona Real, elige la fecha y revisa las seis columnas del reporte.",
+    "Prueba filtrar por CARGA y busca un lote de ejemplo.",
+    "Pulsa Incubadoras y Parámetros para conocer los códigos y límites regionales.",
+    "Abre Incidencias para comprobar los controles de integridad.",
+    "Selecciona una partida para revisar su cadena de procedencia y movimientos.",
+)
+
+
+def guide_highlight(i):
+    selectors=[f'[class*="st-key-{k}"]' for k in GUIDE_TARGETS[i]]
+    # Resalta el área de pestañas de Catálogos y Auditoría cuando no hay clave.
+    if i in (9,10): selectors.append('[data-testid="stMain"] [data-baseweb="tab-list"]')
+    styles=','.join(selectors)
+    st.markdown('<style>\n.practice-banner{background:#094780;color:#fff;border-radius:10px;padding:12px 16px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;box-shadow:inset 4px 0 #ed701b;font-size:.82rem;line-height:1.5;}\n.practice-banner strong{letter-spacing:.06em;}.practice-banner span{color:#fff;}\n.practice-hint{border-left:3px solid #ed701b;background:#fff8f2;border-radius:8px;padding:12px 14px;color:#094780;font-size:.86rem;line-height:1.55;margin:8px 0;}\n.practice-task{background:rgba(9,71,128,.045);border:1px solid rgba(9,71,128,.15);border-radius:10px;padding:12px 14px;line-height:1.5;color:#094780;font-size:.9rem;}\n.practice-task b{display:block;color:#094780;font-size:.75rem;letter-spacing:.055em;margin-bottom:5px;}\n@media(max-width:767px){.practice-banner{padding:10px 12px;}.practice-banner span{font-size:.77rem;}.practice-task{padding:12px;}.practice-hint{overflow-wrap:anywhere;}}\n</style>',unsafe_allow_html=True)
+    if styles:
+        st.markdown('<style>'+styles+'{outline:2px solid #ed701b!important;outline-offset:3px;border-radius:10px;scroll-margin-top:6rem;}</style>',unsafe_allow_html=True)
+
+
+def guide_completed(i,data):
+    if i==0: return bool(st.session_state.get("operador")) and st.session_state.get("global_plant")=="PUC"
+    if i==1: return bool(data["partidas"])
+    if i==2: return bool(data["planes"])
+    if i==3: return any(m["tipo"]=="CARGA" and m.get("id_plan") for m in data["movimientos"])
+    return i in st.session_state.get("practice_reviewed",[])
+
+
+def guide_review(i):
+    st.session_state["practice_reviewed"]=sorted(set(st.session_state.get("practice_reviewed",[]))|{i})
+
+
+def live_guide(data):
+    if not practice_active() or "live_guide_step" not in st.session_state: return
+    i=max(0,min(len(GUIDE_STEPS)-1,st.session_state["live_guide_step"]))
+    title,page,sub,instruction,verification=GUIDE_STEPS[i]
+    guide_highlight(i)
+    supports_key="key" in inspect.signature(st.container).parameters
+    with st.container(border=True,**({"key":"live_guide_panel"} if supports_key else {})):
         st.markdown(f'<div class="live-guide-kicker">MANUAL EN VIVO · PASO {i+1} DE {len(GUIDE_STEPS)}</div>',unsafe_allow_html=True)
         st.progress((i+1)/len(GUIDE_STEPS))
-        st.markdown("**" + title + "**")
-        st.write(instruction)
-        st.caption(verification)
-        st.caption("El recorrido solo navega. Los botones de operación sí registran datos reales si los confirmas.")
-        if not guide_on_target(page, sub):
+        st.markdown("**"+title+"**")
+        st.markdown('<div class="practice-task"><b>HAZLO TÚ MISMO</b>'+html.escape(GUIDE_ACTIONS[i])+'</div>',unsafe_allow_html=True)
+        st.caption("Los controles sugeridos se resaltan en naranja cuando están disponibles. Desplázate hasta ellos.")
+        with st.expander("Ir directamente a una sección"):
+            selected=st.selectbox("Tema del manual",list(range(len(GUIDE_STEPS))),index=i,
+                format_func=lambda j:GUIDE_STEPS[j][0],key=f"guide_jump_{i}")
+            st.button("Abrir sección",key="guide_jump_go",on_click=guide_go,args=(selected,),use_container_width=True)
+        with st.expander("¿Qué significa esta pantalla?"):
+            st.write(instruction); st.caption(verification)
+        done=guide_completed(i,data)
+        if done: st.success("Paso completado en la práctica.")
+        elif i>=4:
+            st.button("Marcar como revisado",key="guide_review",on_click=guide_review,args=(i,),use_container_width=True)
+        if i>=3 and (not data["partidas"] or not data["planes"]):
+            st.button("Preparar datos de ejemplo",key="guide_prepare",on_click=practice_prepare,use_container_width=True)
+        if not guide_on_target(page,sub):
             st.button("Ir a la pantalla de este paso",key="guide_target",on_click=guide_go,args=(i,),use_container_width=True)
+        if st.session_state.get("practice_last_action"):
+            st.caption(st.session_state["practice_last_action"])
         a,b,c=st.columns(3)
         a.button("Anterior",key="guide_prev",disabled=i==0,on_click=guide_go,args=(i-1,),use_container_width=True)
         if i+1<len(GUIDE_STEPS):
-            b.button("Siguiente",key="guide_next",type="primary",on_click=guide_go,args=(i+1,),use_container_width=True)
+            b.button("Siguiente" if done or i==0 else "Saltar paso",key="guide_next",type="primary",on_click=guide_go,args=(i+1,),use_container_width=True)
         else:
             b.button("Finalizar",key="guide_finish",type="primary",on_click=guide_close,use_container_width=True)
-        c.button("Cerrar manual",key="guide_close",on_click=guide_close,use_container_width=True)
+        c.button("Salir de práctica",key="guide_close",on_click=guide_close,use_container_width=True)
 
 
 def dismiss_receipt60():
@@ -2878,31 +3134,48 @@ def main():
         scope=st.selectbox('Planta', ['REG','PUC','TAR','LOR'],format_func=lambda p:'Todas las plantas' if p=='REG' else PLANTAS[p],key='global_plant')
         st.text_input('Responsable',key='operador',placeholder='Nombre y apellido')
         if st.button('Actualizar datos',use_container_width=True):
-            read_sheets.clear(); st.session_state['refresh_requested']=True
+            if not practice_active(): read_sheets.clear()
+            st.session_state['refresh_requested']=True
         with st.expander('Más herramientas',expanded=False):
             st.caption('Evita operaciones simultáneas sobre las mismas partidas.')
             for label in ['Catálogos y reglas','Auditoría','Trazabilidad']:
                 st.button(label,key='admin_'+label,use_container_width=True,on_click=set_admin,args=(label,))
-        if 'live_guide_step' in st.session_state:
+        if practice_active():
             st.button('Cerrar manual en vivo',key='guide_sidebar_close',on_click=guide_close,use_container_width=True)
         else:
-            st.button('Manual en vivo',key='guide_sidebar_open',on_click=guide_go,args=(0,),use_container_width=True,**({'icon':':material/help_outline:'} if supports_icon else {}))
+            st.button('Manual en vivo',key='guide_sidebar_open',on_click=guide_intro,use_container_width=True,**({'icon':':material/help_outline:'} if supports_icon else {}))
+        if practice_active():
+            st.warning('PRÁCTICA · datos ficticios. Ningún registro va a Google Sheets.')
         st.caption('IncubaTrack · 6.2')
+    if st.session_state.get('practice_intro'):
+        show_practice_intro()
+        return
     try:
-        with st.spinner('Consultando datos de Incubación…'):
-            setup()
-            data=read_sheets()
+        if practice_active():
+            data=practice_data()
+        else:
+            with st.spinner('Consultando datos de Incubación…'):
+                setup()
+                data=read_sheets()
     except Exception as exc:
+        if practice_active():
+            st.error('No se pudo recuperar la sesión de práctica. Sal y comienza un recorrido nuevo.')
+            st.button('Salir de práctica',key='practice_error_exit',on_click=guide_close)
+            st.stop()
         header('No se pudo cargar el kardex','No se mostrarán saldos parciales ni se habilitarán operaciones hasta recuperar la conexión.')
         friendly_error(exc,reading=True)
         if st.button('Reintentar conexión',type='primary'):
             read_sheets.clear(); setup.clear(); workbook.clear(); st.rerun()
         st.markdown('<footer class="institutional-footer"><strong>Desarrollado por Gerencia de Planeamiento Estratégico</strong><small>Grupo Don Pollo</small></footer>',unsafe_allow_html=True)
         st.stop()
-    context_bar(data,scope)
-    live_guide()
+    if practice_active():
+        guide_follow_route()
+        st.markdown('<div class="practice-banner" role="status"><strong>MODO PRÁCTICA</strong><span>Datos ficticios · sin conexión de escritura a Google Sheets</span></div>',unsafe_allow_html=True)
+    else:
+        context_bar(data,scope)
+    live_guide(data)
     if st.session_state.pop('refresh_requested',False):
-        st.toast('Datos actualizados correctamente.',icon='✅')
+        st.toast('Datos de práctica actualizados.' if practice_active() else 'Datos actualizados correctamente.',icon='✅')
     if 'notice' in st.session_state:
         notice=st.session_state.pop('notice')
         st.toast(notice,icon='✅')
@@ -2911,7 +3184,7 @@ def main():
     receipt=st.session_state.get('last_receipt60')
     if receipt:
         notice,report=receipt
-        st.markdown(f'<div class="receipt-note" role="status"><strong>Operación registrada</strong><br>{html.escape(notice)}</div>',unsafe_allow_html=True)
+        st.markdown(f'<div class="receipt-note" role="status"><strong>{"Operación de práctica" if practice_active() else "Operación registrada"}</strong><br>{html.escape(notice)}</div>',unsafe_allow_html=True)
         a,b=st.columns([2,1])
         a.button('Consultar carga registrada',on_click=open_real_report53,args=report,key='notice53_report',use_container_width=True)
         b.button('Cerrar aviso',on_click=dismiss_receipt60,key='notice60_close',use_container_width=True)
