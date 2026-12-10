@@ -1,4 +1,4 @@
-"""IncubaTrack Regional 6.1 | Don Pollo
+"""IncubaTrack Regional 6.2 | Don Pollo
 
 Streamlit + un Google Sheets para Tarapoto, Pucacaca y Loreto.
 No utiliza SQL. No sobrescribe hojas antiguas: crea cuatro hojas IT5_*.
@@ -2321,7 +2321,9 @@ def quick_action(kind, title, detail):
     paths={
         'stock':'<path d="M3 7l9-4 9 4v10l-9 4-9-4V7Z"/><path d="m3 7 9 4 9-4M12 11v10M7.5 5l9 4"/>',
         'plan':'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18M8 15h2m4 0h2"/>',
-        'confirm':'<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1M8 13l3 3 5-6"/>'}
+        'confirm':'<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1M8 13l3 3 5-6"/>',
+        'moves':'<path d="M3 7h17m-4-4 4 4-4 4M21 17H4m4-4-4 4 4 4"/>',
+        'manual':'<rect x="4" y="3" width="14" height="18" rx="2"/><path d="M8 8h6M8 12h3m2 6 1-4 6-6 3 3-6 6-4 1Z"/>'}
     st.markdown(f'<div class="quick-action qa-{kind}"><span class="qa-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{paths[kind]}</svg></span><div><div class="qa-title">{html.escape(title)}</div><div class="qa-caption">{html.escape(detail)}</div></div></div>',unsafe_allow_html=True)
 
 
@@ -2414,6 +2416,16 @@ def show_home_simple(data,scope):
         with st.container(border=True,**({'key':'home_card61_confirm'} if supports_key else {})):
             quick_action('confirm','Carga real','Registra la ejecución en incubadora.')
             st.button('Confirmar carga',key='home_action_confirm',use_container_width=True,on_click=go_page,args=('Cargas','Confirmar carga'))
+    # Actividades frecuentes: segunda fila simétrica con las mismas tarjetas 6.1.
+    d,e=st.columns(2,gap='small')
+    with d:
+        with st.container(border=True,**({'key':'home_card61_moves'} if supports_key else {})):
+            quick_action('moves','Movimientos de inventario','Registra ingresos, transferencias, bajas y ajustes.')
+            st.button('Registrar movimientos',key='home_action_moves',use_container_width=True,on_click=go_page,args=('Movimientos',))
+    with e:
+        with st.container(border=True,**({'key':'home_card61_manual'} if supports_key else {})):
+            quick_action('manual','Carga manual','Registra cargas fuera de programación.')
+            st.button('Registrar carga manual',key='home_action_manual',use_container_width=True,on_click=set_admin,args=('Carga manual',))
     if plans or loaded:
         mode='Real' if loaded else 'Programado'
         available_plants=tuple(p for p in ('PUC','TAR','LOR') if any(r['planta']==p for r in (moves if mode=='Real' else plans) if mode!='Real' or r['tipo']=='CARGA'))
@@ -2502,9 +2514,9 @@ def main():
             read_sheets.clear(); st.session_state['refresh_requested']=True
         with st.expander('Más herramientas',expanded=False):
             st.caption('Evita operaciones simultáneas sobre las mismas partidas.')
-            for label in ['Movimientos de inventario','Carga manual','Catálogos y reglas','Auditoría','Trazabilidad','Migrar versión 4']:
+            for label in ['Catálogos y reglas','Auditoría','Trazabilidad']:
                 st.button(label,key='admin_'+label,use_container_width=True,on_click=set_admin,args=(label,))
-        st.caption('IncubaTrack · 6.1')
+        st.caption('IncubaTrack · 6.2')
     try:
         with st.spinner('Consultando datos de Incubación…'):
             setup()
@@ -2532,13 +2544,16 @@ def main():
         a.button('Consultar carga registrada',on_click=open_real_report53,args=report,key='notice53_report',use_container_width=True)
         b.button('Cerrar aviso',on_click=dismiss_receipt60,key='notice60_close',use_container_width=True)
     admin=st.session_state.get('admin_view','')
+    # Una sesión abierta en la antigua migración vuelve al inicio al actualizar.
+    if admin=='Migrar versión 4':
+        go_page('Inicio')
+        admin=''
     try:
         if admin:
             st.button('← Volver al inicio',on_click=go_page,args=('Inicio',))
             if admin=='Catálogos y reglas': show_catalogs(data,scope)
             elif admin=='Auditoría': show_audit(data,scope)
             elif admin=='Trazabilidad': show_trace(data,scope)
-            elif admin=='Migrar versión 4': show_migration(data)
             elif admin=='Movimientos de inventario':
                 header('Movimientos de inventario','Recepciones, transferencias, bajas y conciliación.')
                 show_moves_simple(data,scope)
