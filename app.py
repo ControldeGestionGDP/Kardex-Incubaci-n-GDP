@@ -1,4 +1,4 @@
-"""IncubaTrack Regional 6.2 | Don Pollo
+"""IncubaTrack Smart Edition | Don Pollo
 
 Streamlit + un Google Sheets para Tarapoto, Pucacaca y Loreto.
 No utiliza SQL. No sobrescribe hojas antiguas: crea cuatro hojas IT5_*.
@@ -19,6 +19,8 @@ import io
 import inspect
 import json
 import logging
+import threading
+import math
 import os
 from pathlib import Path
 import unicodedata
@@ -465,7 +467,60 @@ def cell_value(v):
     return {"stringValue": txt(v)}
 
 
+@st.cache_resource(show_spinner=False)
+def smart_write_lock():
+    return threading.RLock()
+
+
+def smart_validate_write(data, groups):
+    # Revalidar en la sección crítica todas las salidas de inventario, incluso manuales.
+    incoming_plans=groups.get('planes',[])
+    if incoming_plans:
+        targets={(p['planta'],p['fecha_carga']) for p in incoming_plans}
+        existing_ids={p['id_plan'] for p in data['planes']}
+        if any(p['id_plan'] in existing_ids for p in incoming_plans):
+            raise ValueError('Esta programación ya está registrada. Actualiza antes de continuar.')
+        done=executed(data)
+        if any(done[p['id_plan']] for p in data['planes'] if (p['planta'],p['fecha_carga']) in targets):
+            raise ValueError('La programación ya tiene cargas ejecutadas. No se reemplazará.')
+    moves=groups.get('movimientos',[])
+    existing={m['id_movimiento'] for m in data['movimientos']}
+    ids=[m['id_movimiento'] for m in moves]
+    if len(ids)!=len(set(ids)) or existing.intersection(ids):
+        raise ValueError('Hay movimientos ya registrados. Actualiza y revisa el Kardex.')
+    if not any(number(m.get('variacion'))<0 for m in moves): return
+    fresh={**data,'partidas':data['partidas']+groups.get('partidas',[])}
+    validate_deltas(fresh,moves)
+    plans={p['id_plan']:p for p in latest_plans(data)}
+    done=executed(data); requested=defaultdict(int)
+    previous={(m.get('id_plan'),norm(m.get('documento')),txt(m.get('fecha_movimiento'))[:10]) for m in data['movimientos'] if m.get('id_plan') and m['tipo']=='CARGA'}
+    for m in moves:
+        pid=m.get('id_plan')
+        if m['tipo']=='CARGA':
+            mach=next((x for x in active_machines(data,m['planta']) if x['id_maquina']==m['id_maquina']),None)
+            if not mach: raise ValueError('La incubadora ya no está activa. Actualiza los datos.')
+        if pid and m['tipo']=='CARGA':
+            plan=plans.get(pid)
+            if not plan or plan['planta']!=m['planta'] or (plan['incubadora'] and not machine_matches(plan['incubadora'],mach)):
+                raise ValueError('La programación o incubadora cambió. Actualiza antes de confirmar.')
+            if (pid,norm(m.get('documento')),txt(m.get('fecha_movimiento'))[:10]) in previous:
+                raise ValueError('Esta orden y fecha ya se registraron para una línea seleccionada.')
+            requested[pid]+=number(m['cantidad'])
+            if requested[pid]+done[pid]>number(plan['cantidad']):
+                raise ValueError('La cantidad pendiente cambió. Actualiza antes de confirmar.')
+
+
 def batch_write(groups, book=None, sheet_map=None):
+    if practice_active() or book is not None or sheet_map is not None:
+        return _batch_write_unlocked(groups,book=book,sheet_map=sheet_map)
+    # Compartido por sesiones del mismo proceso; no es un bloqueo distribuido de Sheets.
+    with smart_write_lock():
+        if groups.get('planes') or any(number(m.get('variacion'))<0 for m in groups.get('movimientos',[])):
+            smart_validate_write(read_fresh(),groups)
+        return _batch_write_unlocked(groups)
+
+
+def _batch_write_unlocked(groups, book=None, sheet_map=None):
     if practice_active():
         if book is not None or sheet_map is not None:
             raise RuntimeError("El modo práctica no admite conexiones de escritura reales.")
@@ -1281,6 +1336,18 @@ button:focus-visible, input:focus-visible, [role="combobox"]:focus-visible {outl
  .top-context {padding:4px 0 10px;margin-bottom:6px;}
 }
 
+/* Smart Edition: distribución dentro del panel existente. */
+.smart-region .region-rows{flex:0!important;gap:9px!important;}
+.smart-age{border-top:1px solid var(--dp-line);margin-top:14px;padding-top:12px;display:grid;gap:7px;font-size:.77rem;color:var(--dp-blue);min-width:0;}
+.smart-age-head{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;}
+.smart-age-track{height:8px;display:flex;border-radius:6px;overflow:hidden;background:var(--dp-soft);}
+.smart-age-track>span{height:100%;display:block;}
+.smart-age-row{display:grid;grid-template-columns:minmax(0,1fr) auto 46px;align-items:center;gap:8px;font-variant-numeric:tabular-nums;}
+.smart-age-row>span{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;}
+.smart-age-row i{width:8px;height:8px;border-radius:50%;flex:none;}
+.smart-age-row small,.smart-age-head small{color:var(--dp-muted);font-size:.72rem;}
+.smart-age-row>small{text-align:right;}
+@media(max-width:900px){.smart-age-row{gap:5px;grid-template-columns:minmax(0,1fr) auto 39px;}.smart-age{padding-top:10px;}.smart-age-row>span{gap:4px;}}
 </style>""", unsafe_allow_html=True)
 
 
@@ -1865,6 +1932,11 @@ def show_audit(data,scope):
         st.caption("La auditoría es documental. El campo Responsable se escribe manualmente hasta implementar autenticación real.")
     with tab3:
         frame(data["conteos"][-100:][::-1],460)
+        if scope=='REG':
+            with st.expander('Respaldo de registros'):
+                st.caption('Copia de las cuatro hojas lógicas de las tres plantas, al momento de la última lectura. Contiene información interna; guarda el archivo en un lugar autorizado. No incluye credenciales ni restaura datos automáticamente.')
+                payload={'version':'IT5','lectura':data.get('_read_at',''),'registros':{k:data[k] for k in TABLAS}}
+                st.download_button('Descargar respaldo JSON',json.dumps(payload,ensure_ascii=False,indent=2).encode('utf-8'),file_name=('DEMO_' if practice_active() else '')+f'incubatrack_respaldo_{now():%Y%m%d_%H%M}.json',mime='application/json',use_container_width=True)
 
 
 def show_catalogs(data,scope):
@@ -2391,6 +2463,73 @@ def execution_rows(data,plan_id,plant,wh,machine,actual,qty,doc,operator,include
     validate_deltas(data,moves); return moves
 
 
+def bulk_execution_rows(data, requests, plant, wh, actual, doc, operator, include_sublots=False):
+    """Simula todas las líneas en una copia; no escribe ni modifica el original."""
+    if not requests: raise ValueError('Selecciona al menos una línea.')
+    ids=[r['id_plan'] for r in requests]
+    if len(ids)!=len(set(ids)): raise ValueError('Una línea no puede seleccionarse dos veces.')
+    work={**data,'movimientos':list(data['movimientos'])}
+    moves=[]
+    for r in requests:
+        try:
+            new=execution_rows(work,r['id_plan'],plant,wh,r['machine'],actual,number(r['qty']),doc,operator,include_sublots)
+        except ValueError as exc:
+            raise ValueError(f"Lote {r.get('lote','')} · {exc}") from exc
+        work['movimientos'].extend(new); moves.extend(new)
+    validate_deltas(data,moves)
+    return moves
+
+
+def show_bulk_load(data,scope,pending,day,done,sub):
+    st.markdown('**Confirmar varias líneas**')
+    st.caption('Una planta, un almacén, una fecha real y una orden por operación. Puedes asignar distintas incubadoras.')
+    plants=sorted({p['planta'] for p in pending})
+    plant=plants[0] if len(plants)==1 else st.selectbox('Planta de la carga',plants,format_func=lambda p:PLANTAS[p],key=context_key('smart_bulk_plant',day,scope,tuple(plants)))
+    warehouses=plant_warehouses(data,plant); machines=active_machines(data,plant)
+    if not warehouses or not machines:
+        st.warning('Configura el almacén y las incubadoras de esta planta antes de continuar.')
+        return
+    wh=warehouses[0]['id_almacen'] if len(warehouses)==1 else st.selectbox('Almacén de salida',[w['id_almacen'] for w in warehouses],key=context_key('smart_bulk_wh',plant))
+    actual=st.date_input('Fecha real de carga',value=min(now().date(),parse_date(day)),max_value=now().date(),format='DD/MM/YYYY',key=context_key('smart_bulk_date',plant,day))
+    if actual.isoformat()!=day: st.warning('La fecha real es distinta de la programada. Confirma solo cargas ya efectuadas.')
+    mapping={p['id_plan']:p for p in pending if p['planta']==plant}
+    ctx=(plant,wh,day,actual,tuple((pid,number(p['cantidad'])-done[pid]) for pid,p in mapping.items()))
+    selected=st.multiselect('Líneas que realmente se cargaron',list(mapping),format_func=lambda pid:f"Lote {mapping[pid]['lote']} · {mapping[pid]['fecha_postura']} · {fmt(number(mapping[pid]['cantidad'])-done[pid])} HI · fila {mapping[pid]['fila_excel']}",key=confirm_key('smart_bulk_selection',*ctx))
+    if not selected: return
+    requests=[]; missing=False; aged=[]
+    for pid in selected:
+        p=mapping[pid]; cap=number(p['cantidad'])-done[pid]
+        available=[m for m in machines if not p['incubadora'] or machine_matches(p['incubadora'],m)]
+        if not available:
+            st.error(f"Lote {p['lote']}: no hay incubadora compatible con la asignación de Planeamiento."); missing=True; continue
+        with st.container(border=True):
+            st.markdown(f"**Lote {p['lote']} · {p['fecha_postura']}**")
+            st.caption(f'Pendiente: {fmt(cap)} HI · Fila {p["fila_excel"]}')
+            a,b=st.columns(2)
+            machine=a.selectbox('Incubadora real',[m['id_maquina'] for m in available],format_func=lambda k:next(m['nombre'] for m in available if m['id_maquina']==k),key=confirm_key('smart_bulk_machine',pid,plant,tuple(m['id_maquina'] for m in available)))
+            qty=b.number_input('HI realmente cargados',min_value=1,max_value=int(cap),value=int(cap),step=1,key=confirm_key('smart_bulk_qty',pid,actual,cap))
+            age=storage_days(p['fecha_postura'],actual)
+            if storage_level(age) in ('Intermedio','Crítico'): aged.append(f"{p['lote']} ({age} días)")
+            requests.append(dict(id_plan=pid,machine=machine,qty=int(qty),lote=p['lote']))
+    if missing or not requests: return
+    total=sum(r['qty'] for r in requests)
+    a,b,c=st.columns(3); a.metric('Líneas',len(requests)); b.metric('Total HI',fmt(total)); c.metric('Cajas equivalentes',f'{total/HI_CAJA:,.2f}')
+    if aged: st.warning('Prioridad de almacenamiento: '+', '.join(aged)+'. Verifica con Incubación; no bloquea la carga.')
+    doc=st.text_input('Orden o acta de carga',placeholder='Número de documento',key=confirm_key('smart_bulk_doc',plant,day)); operator=operation_operator('smart_bulk_resp')
+    try:
+        preview=bulk_execution_rows(data,requests,plant,wh,actual,doc.strip() or 'PREVISUALIZACION',operator.strip() or 'PREVISUALIZACION',sub)
+    except ValueError as exc:
+        st.error(str(exc)); st.caption('No se guardará ninguna línea. Corrige cantidades o selección.'); return
+    st.success(f'Stock compatible validado en conjunto: {fmt(total)} HI en {len(requests)} líneas. No es una reserva.')
+    sure=st.checkbox('Confirmo que todas las cantidades e incubadoras seleccionadas corresponden a cargas ya ejecutadas.',key=confirm_key('smart_bulk_sure',plant,wh,actual,doc,operator,requests,sub))
+    if st.button('Confirmar todas las cargas',type='primary',disabled=not sure or not doc.strip() or not operator.strip(),key='smart_bulk_save',use_container_width=True):
+        try:
+            fresh=read_fresh(); moves=bulk_execution_rows(fresh,requests,plant,wh,actual,doc,operator,sub)
+            batch_write({'movimientos':moves})
+            result(f'Cargas confirmadas: {fmt(total)} HI · {len(requests)} líneas. Stock actualizado.',report=(plant,actual.isoformat()))
+        except Exception as exc: friendly_error(exc)
+
+
 def show_planning(data,scope,mode=None):
     if mode is None:
         mode=st.radio('Proceso',['Importar programación','Seguimiento y carga real'],horizontal=True,key='plan5_mode')
@@ -2465,6 +2604,10 @@ def show_planning(data,scope,mode=None):
     if not pending:
         st.success('Todas las líneas de esta fecha están confirmadas.')
         st.button('Consultar reporte de carga',type='primary',on_click=go_page,args=('Cargas','Vista final'),key='done53_report')
+        return
+    method=st.radio('Modo de confirmación',['Varias líneas','Una línea'],horizontal=True,index=1 if practice_active() else 0,key=context_key('smart_confirm_mode',scope,day))
+    if method=='Varias líneas':
+        show_bulk_load(data,scope,pending,day,done,sub)
         return
     workflow_step('02','Validar y confirmar','Selecciona la línea que realmente ingresó a la incubadora.')
     practice_hint('Selecciona una línea pendiente. Puedes cambiar la cantidad real, siempre dentro del stock compatible.')
@@ -2589,6 +2732,47 @@ def mobile_final_table(table):
                 + heads + '</tr></thead><tbody>' + ''.join(rows) + '</tbody></table></div>', unsafe_allow_html=True)
 
 
+def smart_xlsx(table):
+    """XLSX nativo: texto seguro, números numéricos y fechas reales. Sin dependencias."""
+    ns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+    letters='ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+    # El reporte de cargas tiene exactamente seis columnas.
+    root=ET.Element('worksheet',{'xmlns':ns})
+    views=ET.SubElement(root,'sheetViews'); view=ET.SubElement(views,'sheetView',{'workbookViewId':'0'})
+    ET.SubElement(view,'pane',{'ySplit':'1','topLeftCell':'A2','activePane':'bottomLeft','state':'frozen'})
+    widths=ET.SubElement(root,'cols')
+    for i,w in enumerate((18,12,17,15,17,23),1): ET.SubElement(widths,'col',{'min':str(i),'max':str(i),'width':str(w),'customWidth':'1'})
+    sd=ET.SubElement(root,'sheetData')
+    for i,vals in enumerate([list(table.columns)]+list(table.itertuples(index=False,name=None)),1):
+        row=ET.SubElement(sd,'row',{'r':str(i)})
+        for j,v in enumerate(vals):
+            attr={'r':f'{letters[j]}{i}'}
+            if i==1: attr['s']='1'
+            if pd.isna(v): continue
+            if isinstance(v,date):
+                if isinstance(v,datetime): v=v.date()
+                cell=ET.SubElement(row,'c',{**attr,'s':'2','t':'n'}); ET.SubElement(cell,'v').text=str((v-date(1899,12,30)).days)
+            elif i>1 and j in (1,3,4,5):
+                n=float(v)
+                if not math.isfinite(n): continue
+                if j==5: attr['s']='3'
+                cell=ET.SubElement(row,'c',{**attr,'t':'n'}); ET.SubElement(cell,'v').text=str(n)
+            else:
+                cell=ET.SubElement(row,'c',{**attr,'t':'inlineStr'}); ET.SubElement(ET.SubElement(cell,'is'),'t').text=str(v)
+    ET.SubElement(root,'autoFilter',{'ref':f'A1:F{len(table)+1}'})
+    skeleton=practice_xlsx('Reporte',[]); out=io.BytesIO()
+    styles=f'''<styleSheet xmlns="{ns}"><numFmts count="1"><numFmt numFmtId="164" formatCode="dd/mm/yyyy"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF094780"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="4" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'''
+    with zipfile.ZipFile(io.BytesIO(skeleton)) as src, zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as dst:
+        for name in src.namelist():
+            raw=src.read(name)
+            if name=='xl/worksheets/sheet1.xml': raw=ET.tostring(root,encoding='utf-8',xml_declaration=True)
+            elif name=='[Content_Types].xml': raw=raw.replace(b'</Types>',b'<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>')
+            elif name=='xl/_rels/workbook.xml.rels': raw=raw.replace(b'</Relationships>',b'<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>')
+            dst.writestr(name,raw)
+        dst.writestr('xl/styles.xml',styles)
+    return out.getvalue()
+
+
 def show_final_load(data,scope):
     a,b,c=st.columns([1,1,1.1])
     plant=scope if scope!='REG' else a.selectbox('Planta del reporte',['PUC','TAR','LOR'],format_func=lambda p:PLANTAS[p],key='final_plant')
@@ -2621,7 +2805,12 @@ def show_final_load(data,scope):
     st.caption('Edad en semanas · Días de almacenamiento = fecha de carga − fecha de postura · 1 caja = 360 HI. Una edad vacía indica que no está registrada.')
     export=table.copy(); export['F. postura']=export['F. postura'].map(lambda d:d.strftime('%d/%m/%Y'))
     export['Edad']=export['Edad'].astype('Int64'); export['Cantidad de cajas']=export['Cantidad de cajas'].round(2)
-    csv_download('Descargar reporte CSV',export,f'carga_{plant}_{day}_{mode.lower()}.csv')
+    name=f'carga_{plant}_{day}_{mode.lower()}'
+    prefix='DEMO_' if practice_active() else ''
+    a,b=st.columns(2)
+    with a:
+        st.download_button('Descargar Excel (.xlsx)',smart_xlsx(table),file_name=prefix+name+'.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',use_container_width=True)
+    with b: csv_download('Descargar reporte CSV',export,name+'.csv')
 
 
 def workflow_step(number_, title, description):
@@ -2646,14 +2835,17 @@ def go_page(page, sub=None):
     # Adaptador para todos los accesos de la versión 5.2.
     clear_admin()
     st.session_state.pop('last_receipt60',None)
+    if page=='Importar' and sub=='Programación':
+        page,sub='Confirmar','Importar Excel'
     if page=='Stock HI':
         page,sub=('Importar','Stock HI') if sub=='Importar Excel' else ('Consultar','Stock HI')
     elif page=='Cargas':
-        page,sub=('Importar','Programación') if sub=='Importar Excel' else ('Confirmar',None) if sub=='Confirmar carga' else ('Consultar','Reporte final')
+        page,sub=('Confirmar','Importar Excel') if sub=='Importar Excel' else ('Confirmar','Confirmar programación') if sub=='Confirmar carga' else ('Consultar','Reporte final')
     elif page=='Movimientos':
         set_admin('Movimientos de inventario'); return
     st.session_state['main_nav53']=page
-    if page=='Importar' and sub: st.session_state['import_kind53']=sub
+    if page=='Importar': st.session_state['import_kind53']='Stock HI'
+    if page=='Confirmar': st.session_state['smart_load_view']=sub or 'Confirmar programación'
     if page=='Consultar' and sub: st.session_state['consult_kind53']=sub
 
 
@@ -2667,18 +2859,17 @@ def open_real_report53(plant,day):
 
 
 def show_import53(data,scope):
-    header('Importar','Sube un Excel. El sistema verifica los datos antes de guardarlos.')
-    kind=st.radio('Tipo de archivo',['Stock HI','Programación'],horizontal=True,key='import_kind53',label_visibility='collapsed')
-    if kind=='Stock HI': show_stock_import(data,scope)
-    else: show_planning(data,scope,'Importar programación')
+    header('Stock HI','Sube el Excel de inventario. El sistema verifica los datos antes de guardarlos.')
+    show_stock_import(data,scope)
 
 
 def show_confirm53(data,scope):
-    header('Confirmar carga','Registra únicamente los huevos que ingresaron realmente a una incubadora.')
-    show_planning(data,scope,'Seguimiento y carga real')
-    with st.expander('¿Carga fuera de programación?'):
-        st.caption('Usa una carga manual documentada solo si no corresponde a una línea programada.')
-        st.button('Abrir carga manual',on_click=set_admin,args=('Carga manual',),key='manual53')
+    header('Cargas de incubación','Importa el plan, confirma la ejecución o registra una carga fuera de programación.')
+    st.session_state.setdefault('smart_load_view','Confirmar programación')
+    view=st.radio('Operación de carga',['Importar Excel','Confirmar programación','Carga manual'],horizontal=True,key='smart_load_view',label_visibility='collapsed')
+    if view=='Importar Excel': show_planning(data,scope,'Importar programación')
+    elif view=='Carga manual': show_loads(data,scope)
+    else: show_planning(data,scope,'Seguimiento y carga real')
 
 
 def show_consult53(data,scope):
@@ -2728,14 +2919,28 @@ def home_summary60(data, scope, day):
     return dict(inv=inv,plans=plans,moves=moves,stock=sum(r['saldo'] for r in inv),planned=planned,confirmed=confirmed,loaded=sum(number(m['cantidad']) for m in moves if m['tipo']=='CARGA'),regional=regional)
 
 
-def regional_panel60(regional, scope):
+def smart_age_distribution(totals):
+    specs=(('Óptimo','0–7','#094780'),('Aceptable','8–9','#80a9cd'),('Intermedio','10–12','#ed701b'),('Crítico','13+','#b42332'),('Sin datos','—','#94a3b8'))
+    total=sum(totals.get(level,0) for level,_,_ in specs)
+    if not total: return '<div class="smart-age"><span>Sin stock positivo para clasificar.</span></div>'
+    bars=[]; rows=[]
+    for level,age,color in specs:
+        q=totals.get(level,0)
+        if level=='Sin datos' and not q: continue
+        pct=q/total*100
+        if q: bars.append(f'<span style="width:{pct:.8f}%;background:{color}" title="{level}: {fmt(q)} HI"></span>')
+        rows.append(f'<div class="smart-age-row"><span><i style="background:{color}"></i>{level} <small>{age}</small></span><strong>{fmt(q)}</strong><small>{pct:.1f}%</small></div>')
+    return f'<div class="smart-age"><div class="smart-age-head"><b>Antigüedad del stock</b><small>{totals.get("Óptimo",0)/total*100:.1f}% en objetivo</small></div><div class="smart-age-track" role="img" aria-label="Distribución del stock positivo por antigüedad">{"".join(bars)}</div>{"".join(rows)}</div>'
+
+
+def regional_panel60(regional, scope, totals=None):
     largest=max((abs(q) for _,q in regional),default=0)
     rows=[]
     for p,q in regional:
         width=100*abs(q)/largest if largest else 0
         rows.append(f'<div class="region-row"><span>{html.escape(PLANTAS[p])}</span><div class="region-track" aria-hidden="true"><span class="{"negative" if q<0 else ""}" style="width:{width:.2f}%"></span></div><strong>{html.escape(fmt(q))}</strong></div>')
     heading='Disponibilidad regional' if scope=='REG' else 'Disponibilidad de planta'
-    return f'<section class="region-panel"><h3>{heading}</h3><div class="region-caption">Saldo HI a la fecha de consulta</div><div class="region-rows">{"".join(rows)}</div></section>'
+    return f'<section class="region-panel smart-region"><h3>{heading}</h3><div class="region-caption">Saldo HI a la fecha de consulta</div><div class="region-rows">{"".join(rows)}</div>{smart_age_distribution(totals or {})}</section>'
 
 
 def home_report60(scope, day, mode, plants):
@@ -2768,10 +2973,15 @@ def show_home_simple(data,scope):
         title='Todo listo para comenzar' if not inv and not moves else 'Sin programación para esta fecha'
         detail='Importa el stock y la programación, o selecciona una fecha con registros.' if not inv and not moves else 'Puedes importar un plan cuando lo recibas.'
         activity=f'<section class="activity-panel"><div class="activity-head"><span class="activity-icon">{home_icon56("activity")}</span><strong class="activity-title">{title}</strong></div><div class="activity-copy"><small>{detail}</small></div></section>'
-    cards.extend([activity,regional_panel60(summary['regional'],scope)])
     alert_totals=storage_alert_totals(inv)
+    cards.extend([activity,regional_panel60(summary['regional'],scope,alert_totals)])
     cards.extend(home_storage_cards(alert_totals))
     st.markdown('<div class="home-dashboard"><div class="home-grid">'+''.join(cards)+'</div></div>',unsafe_allow_html=True)
+    active_alerts=[level for level in ('Crítico','Intermedio') if alert_totals.get(level,0)]
+    if active_alerts:
+        cols=st.columns(len(active_alerts),gap='small')
+        for col,level in zip(cols,active_alerts):
+            col.button('Ver lotes '+('críticos' if level=='Crítico' else 'intermedios'),key='smart_alert_'+level,on_click=smart_open_stock,args=(day,level),use_container_width=True)
     if any(r['saldo']<0 for r in inv): st.error('Hay saldos negativos. Revisa Auditoría antes de registrar nuevas operaciones.')
     storage_alerts(inv, totals=alert_totals, include_age=False)
     pending=pending_transfer_lines(data,day,scope)
@@ -2785,26 +2995,23 @@ def show_home_simple(data,scope):
             st.button('Importar stock',type='primary',key='home_action_stock',use_container_width=True,on_click=go_page,args=('Stock HI','Importar Excel'))
     with b:
         with st.container(border=True,**({'key':'home_card61_plan'} if supports_key else {})):
-            quick_action('plan','Programación','Carga el plan de Planeamiento.')
-            st.button('Importar programación',key='home_action_plan',use_container_width=True,on_click=go_page,args=('Cargas','Importar Excel'))
+            quick_action('plan','Cargas de incubación','Desde Excel o registro manual.')
+            st.button('Registrar carga',key='home_action_confirm',use_container_width=True,on_click=go_page,args=('Confirmar','Importar Excel'))
     with c:
-        with st.container(border=True,**({'key':'home_card61_confirm'} if supports_key else {})):
-            quick_action('confirm','Carga real','Registra la ejecución en incubadora.')
-            st.button('Confirmar carga',key='home_action_confirm',use_container_width=True,on_click=go_page,args=('Cargas','Confirmar carga'))
-    # Actividades frecuentes: segunda fila simétrica con las mismas tarjetas 6.1.
-    d,e=st.columns(2,gap='small')
-    with d:
         with st.container(border=True,**({'key':'home_card61_moves'} if supports_key else {})):
             quick_action('moves','Movimientos de inventario','Registra ingresos, transferencias, bajas y ajustes.')
             st.button('Registrar movimientos',key='home_action_moves',use_container_width=True,on_click=go_page,args=('Movimientos',))
-    with e:
-        with st.container(border=True,**({'key':'home_card61_manual'} if supports_key else {})):
-            quick_action('manual','Carga manual','Registra cargas fuera de programación.')
-            st.button('Registrar carga manual',key='home_action_manual',use_container_width=True,on_click=set_admin,args=('Carga manual',))
     if plans or loaded:
         mode='Real' if loaded else 'Programado'
         available_plants=tuple(p for p in ('PUC','TAR','LOR') if any(r['planta']==p for r in (moves if mode=='Real' else plans) if mode!='Real' or r['tipo']=='CARGA'))
         st.button('Consultar reporte final',use_container_width=True,on_click=home_report60,args=(scope,day,mode,available_plants))
+
+
+def smart_open_stock(day,level):
+    go_page('Consultar','Stock HI')
+    st.session_state['stock51_day']=day
+    st.session_state['stock51_search']=''
+    st.session_state['smart_stock_age']=level
 
 
 def show_stock_simple(data,scope,view=None):
@@ -2813,7 +3020,9 @@ def show_stock_simple(data,scope,view=None):
         show_stock_import(data,scope); return
     a,b=st.columns([1,2]); day=a.date_input('Fecha de corte',now().date(),max_value=now().date(),format='DD/MM/YYYY',key='stock51_day')
     search=b.text_input('Buscar lote o granja',placeholder='Ej. 237 o Chilco',key='stock51_search')
+    level=st.selectbox('Estado de almacenamiento',['Todos','Óptimo','Aceptable','Intermedio','Crítico','Sin datos','Saldo negativo'],key='smart_stock_age')
     inv=[r for r in filtered_inventory(data,day,scope) if r['saldo']!=0]
+    if level!='Todos': inv=[r for r in inv if status(r,data)==level]
     if search: inv=[r for r in inv if any(norm(search) in norm(r.get(k)) for k in ('lote','lote_pr','granja'))]
     a,b,c=st.columns(3); qty=sum(r['saldo'] for r in inv)
     a.metric('Stock disponible',fmt(qty)); b.metric('Cajas equivalentes',f'{qty/HI_CAJA:,.2f}'); c.metric('Lotes con saldo',len({(r['planta'],r['lote'],r.get('lote_pr')) for r in inv}))
@@ -2831,7 +3040,8 @@ def show_stock_simple(data,scope,view=None):
     st.dataframe(table,hide_index=True,use_container_width=True,height=min(560,40+len(rows)*35),column_config={'F. postura':st.column_config.DateColumn(format='DD/MM/YYYY'),'Cajas':st.column_config.NumberColumn(format='%.2f')})
     csv_download('Descargar stock',table,'stock_hi.csv')
     with st.expander('Detalle por partida, almacén y clase'):
-        frame(stock_view_rows(data,day,scope),380)
+        detail=stock_view_rows({**data,"partidas":[p for p in data["partidas"] if p["id_partida"] in {r["id_partida"] for r in inv}]},day,scope)
+        frame(detail,380)
 
 
 def show_load_simple(data,scope):
@@ -2893,7 +3103,7 @@ GUIDE_STEPS = (
      STORAGE_LEGEND + " Las alertas orientan la prioridad de carga; no descuentan huevos."),
     ("Reporte final de carga", "Consultar", "Reporte final",
      "Selecciona planta, tipo de carga (Programado o Real) y fecha. Consulta las seis columnas: Lote, Edad, F. postura, Días alm., Carga HI y Cantidad de cajas.",
-     "Descargar reporte CSV exporta los registros filtrados. En móvil desplaza la tabla lateralmente. Cada caja equivale a 360 HI."),
+     "Descargar Excel o CSV exporta los registros filtrados. En móvil desplaza la tabla lateralmente. Cada caja equivale a 360 HI."),
     ("Consultar kardex", "Consultar", "Kardex",
      "Filtra por tipo de movimiento o busca un lote o documento. Revisa entradas y salidas; usa Descargar kardex para obtener el detalle.",
      "El kardex es una consulta. Si encuentras diferencias, revisa los documentos antes de registrar un ajuste."),
@@ -2962,7 +3172,7 @@ def guide_cancel_intro():
 
 def guide_start():
     # Se preserva el contexto real, pero se descartan los borradores (aviso previo).
-    keep = {k:st.session_state[k] for k in ("global_plant","operador","main_nav53","admin_view","import_kind53","consult_kind53","quality_index_session") if k in st.session_state}
+    keep = {k:st.session_state[k] for k in ("global_plant","operador","main_nav53","admin_view","import_kind53","consult_kind53","quality_index_session","smart_load_view") if k in st.session_state}
     for k in list(st.session_state.keys()):
         del st.session_state[k]
     st.session_state.update({"practice_active":True,"practice_restore":keep,
@@ -3072,7 +3282,9 @@ def guide_go(index):
     index=max(0,min(len(GUIDE_STEPS)-1,int(index)))
     st.session_state["live_guide_step"]=index
     _,page,sub,_,_=GUIDE_STEPS[index]
-    if page in ("Carga manual","Movimientos de inventario","Catálogos y reglas","Auditoría","Trazabilidad"):
+    if page=="Carga manual":
+        go_page("Confirmar","Carga manual")
+    elif page in ("Movimientos de inventario","Catálogos y reglas","Auditoría","Trazabilidad"):
         set_admin(page)
     else:
         go_page(page,sub)
@@ -3082,7 +3294,10 @@ def guide_go(index):
 
 def guide_on_target(page,sub):
     admin=st.session_state.get("admin_view","")
-    if page in ("Carga manual","Movimientos de inventario","Catálogos y reglas","Auditoría","Trazabilidad"):
+    if page=="Carga manual": return admin==page or (not admin and st.session_state.get('main_nav53')=='Confirmar' and st.session_state.get('smart_load_view')=='Carga manual')
+    if page=="Importar" and sub=="Programación": return not admin and st.session_state.get('main_nav53')=='Confirmar' and st.session_state.get('smart_load_view')=='Importar Excel'
+    if page=="Confirmar": return not admin and st.session_state.get('main_nav53')=='Confirmar' and st.session_state.get('smart_load_view','Confirmar programación')=='Confirmar programación'
+    if page in ("Movimientos de inventario","Catálogos y reglas","Auditoría","Trazabilidad"):
         return admin==page
     if admin or st.session_state.get("main_nav53","Inicio")!=page: return False
     if page=="Importar": return st.session_state.get("import_kind53","Stock HI")==sub
@@ -3103,7 +3318,7 @@ GUIDE_TARGETS=(
     ("global_plant","operador","home_action_stock"),
     ("stock5_file_","practice_sample_stock","stock5_cut_","stock5_ok_","stock5_save"),
     ("plan5_file_","practice_sample_plan","plan5_days_","plan5_sure_","plan5_save"),
-    ("plan53_day_","plan5_line_","plan5_machine_","plan5_qty_","plan5_real_doc_","plan5_real_sure_","plan5_real_save_"),
+    ("smart_confirm_mode_","smart_bulk_selection_","smart_bulk_save","plan53_day_","plan5_line_","plan5_machine_","plan5_qty_","plan5_real_doc_","plan5_real_sure_","plan5_real_save_"),
     ("load_date","load_doc","touch_parts_load_","editor_load_","load_ok_"),
     ("moves_view51",),
     ("stock51_day","stock51_search"),
@@ -3117,7 +3332,7 @@ GUIDE_ACTIONS=(
     "Pulsa Importar stock en Operación diaria para comenzar.",
     "Pulsa Usar Excel de ejemplo, comprueba el corte y registra el saldo de 10,800 HI.",
     "Pulsa Usar Excel de ejemplo y guarda la programación de 5,400 HI.",
-    "Elige una línea, escribe una orden DEMO-001, marca la confirmación y registra una carga.",
+    "Puedes confirmar una línea o varias. Elige la incubadora, escribe DEMO-001, marca la confirmación y registra la carga.",
     "Elige una máquina y una partida; ensaya una carga fuera de programación si lo deseas.",
     "Selecciona Ingreso, Transferencia, Baja / ajuste o Conteo físico para conocer el formulario.",
     "Prueba buscar el lote 238. Observa sus días de almacenamiento y el estado Crítico.",
@@ -3203,7 +3418,7 @@ def main():
         supports_icon='icon' in inspect.signature(st.button).parameters
         for label, icon in nav_icons.items():
             selected=(st.session_state['main_nav53']==label and not st.session_state.get('admin_view'))
-            st.button(label,key='nav54_'+label,type='primary' if selected else 'secondary',use_container_width=True,on_click=go_page,args=(label,),**({'icon':icon} if supports_icon else {}))
+            st.button({'Importar':'Stock HI','Confirmar':'Cargas'}.get(label,label),key='nav54_'+label,type='primary' if selected else 'secondary',use_container_width=True,on_click=go_page,args=(label,),**({'icon':icon} if supports_icon else {}))
         st.divider()
         st.markdown('<div class="side-label">CONTEXTO DE TRABAJO</div>',unsafe_allow_html=True)
         scope=st.selectbox('Planta', ['REG','PUC','TAR','LOR'],format_func=lambda p:'Todas las plantas' if p=='REG' else PLANTAS[p],key='global_plant')
