@@ -1,4 +1,4 @@
-"""IncubaTrack Smart Edition | Don Pollo
+"""IncubaTrack Smart Pro | Don Pollo
 
 Streamlit + un Google Sheets para Tarapoto, Pucacaca y Loreto.
 No utiliza SQL. No sobrescribe hojas antiguas: crea cuatro hojas IT5_*.
@@ -105,7 +105,7 @@ def number(value, default=0):
 
 
 def fmt(n):
-    return f"{int(n):,}".replace(",", " ")
+    return f"{int(n):,}"
 
 
 def parse_date(v):
@@ -472,6 +472,64 @@ def smart_write_lock():
     return threading.RLock()
 
 
+REVERSAL_KIND = 'REVERSIÓN CARGA'
+REVERSAL_PREFIX = 'REVERSA:'
+
+
+def effective_loads(data, cutoff=None):
+    """Cargas vigentes; las reversas conservan la fecha efectiva original."""
+    moves = [m for m in data['movimientos'] if cutoff is None or
+             (parse_date(m.get('fecha_movimiento')) is not None and parse_date(m['fecha_movimiento']) <= cutoff)]
+    reversed_ids = {txt(m.get('causa'))[len(REVERSAL_PREFIX):] for m in moves
+                    if m['tipo'] == REVERSAL_KIND and txt(m.get('causa')).startswith(REVERSAL_PREFIX)}
+    return [m for m in moves if m['tipo'] == 'CARGA' and m['id_movimiento'] not in reversed_ids]
+
+
+def correction_allowed(data, original):
+    day = parse_date(original.get('fecha_movimiento'))
+    if not day or day > now().date():
+        raise ValueError('Fecha original inválida.')
+    if any(m['tipo'] == REVERSAL_KIND and m.get('causa') == REVERSAL_PREFIX + original['id_movimiento'] for m in data['movimientos']):
+        raise ValueError('Esta carga ya fue corregida o revertida.')
+    # Una foto física posterior podría haber absorbido el error; no restituir HI a ciegas.
+    original_index=next(i for i,m in enumerate(data['movimientos']) if m['id_movimiento']==original['id_movimiento'])
+    for i,m in enumerate(data['movimientos']):
+        movement_day=parse_date(m.get('fecha_movimiento')) or date.min
+        if m['planta'] == original['planta'] and m['almacen'] == original['almacen'] and (movement_day>day or (movement_day==day and i>original_index)):
+            if 'CONCILIACION' in norm(m.get('causa')) or norm(m.get('causa')) == 'APERTURA DE INVENTARIO':
+                raise ValueError('Existe una conciliación o apertura en esa fecha o posterior. Revisa con Control de Gestión antes de corregir.')
+    parts = {p['id_partida']:p for p in data['partidas']}
+    for c in data['conteos']:
+        part = parts.get(c.get('id_partida'), {})
+        if part.get('planta') == original['planta'] and part.get('almacen') == original['almacen'] and (parse_date(c.get('fecha_conteo')) or date.min) >= day:
+            raise ValueError('Existe un conteo físico en esa fecha o posterior. Revisa con Control de Gestión antes de corregir.')
+
+
+def correction_rows(data, movement_id, qty, doc, operator, reason):
+    """Reversión íntegra de una línea y reemplazo opcional en una escritura atómica."""
+    old = next((m for m in effective_loads(data) if m['id_movimiento'] == movement_id), None)
+    if old is None: raise ValueError('La carga ya no está vigente. Actualiza el Kardex.')
+    correction_allowed(data, old)
+    if not all(txt(x) for x in (doc,operator,reason)) or norm(doc) == norm(old['documento']):
+        raise ValueError('Indica responsable, motivo y un documento de corrección distinto del original.')
+    if not isinstance(qty,int) or qty < 0 or qty == number(old['cantidad']):
+        raise ValueError('Indica una cantidad corregida diferente (0 para revertir).')
+    if number(old['cantidad']) <= 0 or number(old['variacion']) != -number(old['cantidad']):
+        raise ValueError('Carga original inconsistente. Revisa Auditoría.')
+    p = next((p for p in data['partidas'] if p['id_partida'] == old['id_partida']), None)
+    if not p: raise ValueError('No se encontró la partida original.')
+    op=stable('CORR',movement_id)
+    day=parse_date(old['fecha_movimiento'])
+    rev=make_mov(op,p,REVERSAL_KIND,number(old['cantidad']),day,doc,operator,machine=old['id_maquina'],cause=REVERSAL_PREFIX+movement_id,obs=reason,mid=stable('MOV',op,'REV'))
+    rev['variacion']=number(old['cantidad']); rev['id_plan']=old.get('id_plan','')
+    moves=[rev]
+    if qty:
+        new=make_mov(op,p,'CARGA',qty,day,doc,operator,machine=old['id_maquina'],cause='Corrección de carga',obs=f'{movement_id} · {reason}',mid=stable('MOV',op,'NEW'))
+        new['id_plan']=old.get('id_plan',''); moves.append(new)
+    smart_validate_write(data,{'movimientos':moves})
+    return moves
+
+
 def smart_validate_write(data, groups):
     # Revalidar en la sección crítica todas las salidas de inventario, incluso manuales.
     incoming_plans=groups.get('planes',[])
@@ -488,18 +546,52 @@ def smart_validate_write(data, groups):
     ids=[m['id_movimiento'] for m in moves]
     if len(ids)!=len(set(ids)) or existing.intersection(ids):
         raise ValueError('Hay movimientos ya registrados. Actualiza y revisa el Kardex.')
-    if not any(number(m.get('variacion'))<0 for m in moves): return
+    # Validar IDs de las demás tablas y recepciones de transferencias, bajo el mismo bloqueo.
+    for kind, rows in groups.items():
+        key=TABLAS[kind][1][0]; new_ids=[txt(r.get(key)) for r in rows]
+        if any(not k for k in new_ids) or len(new_ids)!=len(set(new_ids)) or set(new_ids)&{txt(r.get(key)) for r in data[kind]}:
+            raise ValueError('Hay registros repetidos o ya guardados. Actualiza los datos.')
+    if groups.get('confirmaciones'):
+        pending={r['id_linea']:r['pendiente'] for r in pending_transfer_lines(data)}
+        for r in groups['confirmaciones']:
+            key=r['id_linea']; qty=sum(number(r.get(k)) for k in ('cantidad_conforme','cantidad_rechazada','cantidad_faltante'))
+            if qty<=0 or qty>pending.get(key,0): raise ValueError('La cantidad pendiente de recepción cambió. Actualiza los datos.')
+            pending[key]-=qty
+    for p in groups.get('partidas',[]):
+        if p.get('origen')=='APERTURA STOCK' and any(x['planta']==p['planta'] and x['almacen']==p['almacen'] for x in data['partidas']):
+            raise ValueError('El almacén ya tiene apertura o historial. Actualiza y utiliza conciliación.')
+    if not moves: return
+    active={m['id_movimiento']:m for m in effective_loads(data)}
+    reversed_now=set()
+    for m in moves:
+        if m['tipo']!=REVERSAL_KIND: continue
+        ref=txt(m.get('causa'))
+        old=active.get(ref[len(REVERSAL_PREFIX):]) if ref.startswith(REVERSAL_PREFIX) else None
+        if not old or old['id_movimiento'] in reversed_now: raise ValueError('Reversión duplicada o carga original no vigente.')
+        correction_allowed(data,old)
+        if any(txt(m.get(k))!=txt(old.get(k)) for k in ('planta','almacen','id_partida','fecha_movimiento','id_maquina','id_plan')) or number(m['cantidad'])!=number(old['cantidad']) or number(m['variacion'])!=number(old['cantidad']) or number(old['variacion'])!=-number(old['cantidad']) or number(old['cantidad'])<=0:
+            raise ValueError('La reversión no coincide con la carga original.')
+        if not all(txt(m.get(k)) for k in ('documento','responsable','observacion')): raise ValueError('Reversión sin sustento.')
+        reversed_now.add(old['id_movimiento'])
     fresh={**data,'partidas':data['partidas']+groups.get('partidas',[])}
     validate_deltas(fresh,moves)
     plans={p['id_plan']:p for p in latest_plans(data)}
-    done=executed(data); requested=defaultdict(int)
-    previous={(m.get('id_plan'),norm(m.get('documento')),txt(m.get('fecha_movimiento'))[:10]) for m in data['movimientos'] if m.get('id_plan') and m['tipo']=='CARGA'}
+    active_before=[m for k,m in active.items() if k not in reversed_now]
+    done=defaultdict(int)
+    for m in active_before:
+        if m.get('id_plan'): done[m['id_plan']]+=number(m['cantidad'])
+    previous={(m.get('id_plan'),norm(m.get('documento')),txt(m.get('fecha_movimiento'))[:10]) for m in data['movimientos'] if m['tipo']=='CARGA' and m.get('id_plan')}
+    def manual_key(m):
+        return (m['planta'],m['almacen'],m['id_maquina'],txt(m['fecha_movimiento'])[:10],norm(m['documento']),m['id_partida'])
+    manual_previous={manual_key(m) for m in data['movimientos'] if m['tipo']=='CARGA' and not m.get('id_plan')}
+    requested=defaultdict(int)
     for m in moves:
+        if m['tipo']!='CARGA': continue
+        if number(m['cantidad'])<=0 or number(m['variacion'])!=-number(m['cantidad']): raise ValueError('Cantidad de carga inválida.')
+        mach=next((x for x in active_machines(data,m['planta']) if x['id_maquina']==m['id_maquina']),None)
+        if not mach: raise ValueError('La incubadora ya no está activa. Actualiza los datos.')
         pid=m.get('id_plan')
-        if m['tipo']=='CARGA':
-            mach=next((x for x in active_machines(data,m['planta']) if x['id_maquina']==m['id_maquina']),None)
-            if not mach: raise ValueError('La incubadora ya no está activa. Actualiza los datos.')
-        if pid and m['tipo']=='CARGA':
+        if pid:
             plan=plans.get(pid)
             if not plan or plan['planta']!=m['planta'] or (plan['incubadora'] and not machine_matches(plan['incubadora'],mach)):
                 raise ValueError('La programación o incubadora cambió. Actualiza antes de confirmar.')
@@ -508,15 +600,21 @@ def smart_validate_write(data, groups):
             requested[pid]+=number(m['cantidad'])
             if requested[pid]+done[pid]>number(plan['cantidad']):
                 raise ValueError('La cantidad pendiente cambió. Actualiza antes de confirmar.')
+        else:
+            key=manual_key(m)
+            if key in manual_previous: raise ValueError('Ya existe una carga manual con esta orden, fecha, incubadora y partida. Revisa el Kardex.')
+            manual_previous.add(key)
 
 
 def batch_write(groups, book=None, sheet_map=None):
-    if practice_active() or book is not None or sheet_map is not None:
+    if practice_active():
+        smart_validate_write(practice_data(),groups)
+        return _batch_write_unlocked(groups,book=book,sheet_map=sheet_map)
+    if book is not None or sheet_map is not None:
         return _batch_write_unlocked(groups,book=book,sheet_map=sheet_map)
     # Compartido por sesiones del mismo proceso; no es un bloqueo distribuido de Sheets.
     with smart_write_lock():
-        if groups.get('planes') or any(number(m.get('variacion'))<0 for m in groups.get('movimientos',[])):
-            smart_validate_write(read_fresh(),groups)
+        smart_validate_write(read_fresh(),groups)
         return _batch_write_unlocked(groups)
 
 
@@ -1348,6 +1446,12 @@ button:focus-visible, input:focus-visible, [role="combobox"]:focus-visible {outl
 .smart-age-row small,.smart-age-head small{color:var(--dp-muted);font-size:.72rem;}
 .smart-age-row>small{text-align:right;}
 @media(max-width:900px){.smart-age-row{gap:5px;grid-template-columns:minmax(0,1fr) auto 39px;}.smart-age{padding-top:10px;}.smart-age-row>span{gap:4px;}}
+.smart-weighted,.smart-projection{display:grid;gap:7px;padding:10px 0;border-top:1px solid var(--dp-line);color:var(--dp-blue);min-width:0;}
+.smart-weighted{border-top:0;padding:2px 0 6px;}
+.smart-weighted>div,.smart-projection>div{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;}
+.smart-weighted strong,.smart-projection strong{font-size:1.35rem;font-weight:720;letter-spacing:-.035em;font-variant-numeric:tabular-nums;}
+.smart-weighted small,.smart-projection small{color:var(--dp-muted);font-size:.76rem;line-height:1.4;}
+.smart-projection b{font-size:.83rem;}.smart-projection .smart-pro-alert{color:#946200;font-weight:650;}
 </style>""", unsafe_allow_html=True)
 
 
@@ -1435,7 +1539,7 @@ def show_dashboard(data, scope):
     moves = [m for m in data["movimientos"] if m["id_partida"] in ids and
              parse_date(m.get("fecha_movimiento")) and parse_date(m["fecha_movimiento"]) <= cutoff]
     incoming = sum(number(m["cantidad"]) for m in moves if m["tipo"] == "INGRESO")
-    load = sum(number(m["cantidad"]) for m in moves if m["tipo"] == "CARGA")
+    load = sum(number(m["cantidad"]) for m in effective_loads(data,cutoff) if m["id_partida"] in ids)
     tr_out = sum(number(m["cantidad"]) for m in moves if m["tipo"] == "TRANSFERENCIA_SALIDA")
     available = sum(r["saldo"] for r in inv)
     pending = pending_transfer_lines(data, cutoff, scope)
@@ -1580,8 +1684,17 @@ def show_loads(data, scope):
     operator = a.text_input("Responsable *", value=st.session_state.get("operador", ""), key="load_resp")
     b.metric("Total a cargar", fmt(count))
     notes = st.text_area("Observaciones de carga", key="load_notes")
+    ready=False
+    if lines and doc.strip() and operator.strip():
+        try:
+            validate_lines(lines)
+            parts={p['id_partida']:p for p in data['partidas']}
+            preview=[make_mov('PREVIEW',parts[r['id_partida']],'CARGA',r['cantidad'],fecha,doc,operator,machine=mid,mid='PREVIEW-'+r['id_partida']) for r in lines]
+            smart_validate_write(data,{'movimientos':preview})
+            load_review(data,preview,plant,fecha); ready=True
+        except ValueError as exc: st.warning(str(exc))
     confirm = st.checkbox("Confirmo la máquina, la orden y las cantidades seleccionadas", key=confirm_key("load_ok",plant,wh,mid,fecha,doc,operator,lines))
-    if st.button("Confirmar carga de HI", type="primary", disabled=count<=0 or not confirm or not doc.strip() or not operator.strip(), use_container_width=True):
+    if st.button("Confirmar carga de HI", type="primary", disabled=not ready or not confirm, use_container_width=True):
         try:
             if not confirm:
                 raise ValueError("Confirma que verificaste la carga.")
@@ -1593,7 +1706,7 @@ def show_loads(data, scope):
             friendly_error(exc)
     st.divider()
     st.subheader("Últimas cargas")
-    ms = [m for m in data["movimientos"] if m["tipo"] == "CARGA" and (scope == "REG" or m["planta"] == scope)]
+    ms = [m for m in effective_loads(data) if scope == "REG" or m["planta"] == scope]
     frame([{"Fecha":m["fecha_movimiento"], "Planta": PLANTAS.get(m["planta"],m["planta"]),
       "Máquina":m["id_maquina"] or "Pendiente (histórico)","Partida":m["id_partida"],
       "HI":number(m["cantidad"]),"Orden":m["documento"],"Responsable":m["responsable"]} for m in ms[-80:][::-1]], 300)
@@ -1892,6 +2005,17 @@ def audit_issues(data):
         if n>1:
             issues.append({"Severidad":"CRÍTICA","Referencia":key,"Hallazgo":"ID de partida duplicado"})
     ids = set(part_ids)
+    for key,n in Counter(m['id_movimiento'] for m in data['movimientos']).items():
+        if n>1: issues.append({'Severidad':'CRÍTICA','Referencia':key,'Hallazgo':'ID de movimiento duplicado'})
+    byid={m['id_movimiento']:m for m in data['movimientos']}
+    refs=Counter()
+    for m in data['movimientos']:
+        if m['tipo']!=REVERSAL_KIND: continue
+        ref=txt(m.get('causa')).removeprefix(REVERSAL_PREFIX); refs[ref]+=1; old=byid.get(ref)
+        if not old or old['tipo']!='CARGA' or number(m['variacion'])!=number(old['cantidad']) or any(txt(m.get(k))!=txt(old.get(k)) for k in ('id_partida','planta','almacen','fecha_movimiento','id_plan','id_maquina')):
+            issues.append({'Severidad':'CRÍTICA','Referencia':m['id_movimiento'],'Hallazgo':'Reversión de carga inconsistente'})
+    for ref,n in refs.items():
+        if n>1: issues.append({'Severidad':'CRÍTICA','Referencia':ref,'Hallazgo':'Carga revertida más de una vez'})
     for r in inventory(data):
         if r["saldo"]<0:
             issues.append({"Severidad":"CRÍTICA","Referencia":r["id_partida"],"Hallazgo":"Saldo negativo"})
@@ -2379,8 +2503,8 @@ def latest_plans(data,scope='REG'):
 
 def executed(data):
     d=defaultdict(int)
-    for m in data['movimientos']:
-        if m.get('id_plan') and m['tipo']=='CARGA': d[m['id_plan']]+=number(m['cantidad'])
+    for m in effective_loads(data):
+        if m.get('id_plan'): d[m['id_plan']]+=number(m['cantidad'])
     return d
 
 
@@ -2480,6 +2604,15 @@ def bulk_execution_rows(data, requests, plant, wh, actual, doc, operator, includ
     return moves
 
 
+def load_review(data, moves, plant, day):
+    if not moves: return
+    total=sum(number(m['cantidad']) for m in moves if m['tipo']=='CARGA')
+    current=sum(p['saldo'] for p in inventory(data,day) if p['planta']==plant)
+    machines=', '.join(sorted({txt(m['id_maquina']) for m in moves if m.get('id_maquina')}))
+    st.markdown(f'<div class="report-total"><span>RESUMEN · {html.escape(PLANTAS[plant])} · {day:%d/%m/%Y}</span><strong>{fmt(total)} HI · {total/HI_CAJA:,.2f} cajas</strong><strong>Saldo al corte después: {fmt(current-total)} HI</strong></div>',unsafe_allow_html=True)
+    st.caption(f'Incubadora(s): {machines} · {len(moves)} partidas de salida. El saldo es una simulación, no una reserva.')
+
+
 def show_bulk_load(data,scope,pending,day,done,sub):
     st.markdown('**Confirmar varias líneas**')
     st.caption('Una planta, un almacén, una fecha real y una orden por operación. Puedes asignar distintas incubadoras.')
@@ -2520,6 +2653,7 @@ def show_bulk_load(data,scope,pending,day,done,sub):
         preview=bulk_execution_rows(data,requests,plant,wh,actual,doc.strip() or 'PREVISUALIZACION',operator.strip() or 'PREVISUALIZACION',sub)
     except ValueError as exc:
         st.error(str(exc)); st.caption('No se guardará ninguna línea. Corrige cantidades o selección.'); return
+    load_review(data,preview,plant,actual)
     st.success(f'Stock compatible validado en conjunto: {fmt(total)} HI en {len(requests)} líneas. No es una reserva.')
     sure=st.checkbox('Confirmo que todas las cantidades e incubadoras seleccionadas corresponden a cargas ya ejecutadas.',key=confirm_key('smart_bulk_sure',plant,wh,actual,doc,operator,requests,sub))
     if st.button('Confirmar todas las cargas',type='primary',disabled=not sure or not doc.strip() or not operator.strip(),key='smart_bulk_save',use_container_width=True):
@@ -2642,6 +2776,12 @@ def show_planning(data,scope,mode=None):
     qty=st.number_input('HI realmente cargados',min_value=1,max_value=int(cap),value=int(cap),step=1,key=confirm_key('plan5_qty',pid,wh,actual,cap))
     practice_hint('Para ensayar, escribe DEMO-001 como orden, confirma y pulsa el botón de carga. Observa cómo cambia el saldo de ejemplo.')
     doc=st.text_input('Orden o acta de carga',placeholder='Número de documento',key=confirm_key('plan5_real_doc',pid)); operator=operation_operator('plan5_real_resp_'+pid)
+    try:
+        preview=execution_rows(data,pid,plant,wh,machine,actual,int(qty),doc.strip() or 'PREVISUALIZACION',operator.strip() or 'PREVISUALIZACION',sub)
+        smart_validate_write(data,{'movimientos':preview})
+        load_review(data,preview,plant,actual)
+    except ValueError as exc:
+        st.warning(str(exc)); return
     sure=st.checkbox('Confirmo que esta cantidad fue realmente cargada y autorizo consumir las partidas compatibles en orden de llegada.',key=confirm_key('plan5_real_sure',pid,wh,machine,actual,qty,doc,operator,sub))
     if st.button('Confirmar carga y descontar HI',type='primary',disabled=not sure or not doc.strip() or not operator.strip(),key='plan5_real_save_'+pid,use_container_width=True):
         try:
@@ -2700,8 +2840,8 @@ def final_load_rows(data, plant, day, mode):
         parts={p['id_partida']:p for p in data['partidas']}
         plans={p['id_plan']:p for p in data['planes']}
         grouped=defaultdict(int)
-        for m in data['movimientos']:
-            if m['tipo']!='CARGA' or m['planta']!=plant or txt(m['fecha_movimiento'])[:10]!=day_str: continue
+        for m in effective_loads(data):
+            if m['planta']!=plant or txt(m['fecha_movimiento'])[:10]!=day_str: continue
             p=parts.get(m['id_partida'])
             if p is None: raise ValueError('Hay una carga sin partida de origen. Revisar Auditoría antes de emitir el reporte.')
             plan=plans.get(m.get('id_plan')) or {}
@@ -2756,12 +2896,13 @@ def smart_xlsx(table):
                 n=float(v)
                 if not math.isfinite(n): continue
                 if j==5: attr['s']='3'
+                if j==4: attr['s']='4'
                 cell=ET.SubElement(row,'c',{**attr,'t':'n'}); ET.SubElement(cell,'v').text=str(n)
             else:
                 cell=ET.SubElement(row,'c',{**attr,'t':'inlineStr'}); ET.SubElement(ET.SubElement(cell,'is'),'t').text=str(v)
     ET.SubElement(root,'autoFilter',{'ref':f'A1:F{len(table)+1}'})
     skeleton=practice_xlsx('Reporte',[]); out=io.BytesIO()
-    styles=f'''<styleSheet xmlns="{ns}"><numFmts count="1"><numFmt numFmtId="164" formatCode="dd/mm/yyyy"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF094780"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="4" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'''
+    styles=f'''<styleSheet xmlns="{ns}"><numFmts count="1"><numFmt numFmtId="164" formatCode="dd/mm/yyyy"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF094780"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="5"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="4" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="3" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'''
     with zipfile.ZipFile(io.BytesIO(skeleton)) as src, zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as dst:
         for name in src.namelist():
             raw=src.read(name)
@@ -2778,7 +2919,7 @@ def show_final_load(data,scope):
     plant=scope if scope!='REG' else a.selectbox('Planta del reporte',['PUC','TAR','LOR'],format_func=lambda p:PLANTAS[p],key='final_plant')
     if scope!='REG': a.markdown('**Planta**'); a.write(PLANTAS[plant])
     mode=b.radio('Tipo de carga',['Programado','Real'],horizontal=True,key='final_mode')
-    dates=sorted({p['fecha_carga'] for p in latest_plans(data,plant)} if mode=='Programado' else {txt(m['fecha_movimiento'])[:10] for m in data['movimientos'] if m['planta']==plant and m['tipo']=='CARGA'})
+    dates=sorted({p['fecha_carga'] for p in latest_plans(data,plant)} if mode=='Programado' else {txt(m['fecha_movimiento'])[:10] for m in effective_loads(data) if m['planta']==plant})
     dates=[d for d in dates if parse_date(d)]
     if not dates:
         empty_state('Todavía no hay cargas '+('programadas' if mode=='Programado' else 'reales')+'.','Importa la programación o confirma una carga real para generar el reporte.')
@@ -2909,20 +3050,48 @@ def home_summary60(data, scope, day):
     moves=[m for m in data['movimientos'] if (scope=='REG' or m['planta']==scope) and txt(m['fecha_movimiento'])[:10]==day.isoformat()]
     # Only linked loads on or before the consultation date are counted in its plan progress.
     done=defaultdict(int)
-    for m in data['movimientos']:
-        md=parse_date(m.get('fecha_movimiento'))
-        if m.get('id_plan') and m['tipo']=='CARGA' and md and md<=day:
+    for m in effective_loads(data,day):
+        if m.get('id_plan'):
             done[m['id_plan']]+=number(m['cantidad'])
     planned=sum(number(p['cantidad']) for p in plans)
     confirmed=sum(min(max(0,done[p['id_plan']]),number(p['cantidad'])) for p in plans)
     regional=[(p,sum(r['saldo'] for r in inv if r['planta']==p)) for p in ('PUC','TAR','LOR') if scope in ('REG',p)]
-    return dict(inv=inv,plans=plans,moves=moves,stock=sum(r['saldo'] for r in inv),planned=planned,confirmed=confirmed,loaded=sum(number(m['cantidad']) for m in moves if m['tipo']=='CARGA'),regional=regional)
+    return dict(inv=inv,plans=plans,moves=moves,stock=sum(r['saldo'] for r in inv),planned=planned,confirmed=confirmed,loaded=sum(number(m['cantidad']) for m in effective_loads(data,day) if (scope=='REG' or m['planta']==scope) and txt(m['fecha_movimiento'])[:10]==day.isoformat()),regional=regional)
 
 
-def smart_age_distribution(totals):
+def weighted_storage(inv):
+    valid=[r for r in inv if r['saldo']>0 and r.get('dias_postura') is not None and r['dias_postura']>=0]
+    volume=sum(r['saldo'] for r in valid)
+    return (sum(r['saldo']*r['dias_postura'] for r in valid)/volume if volume else None, volume)
+
+
+def stock_projection(data, plans, day, stock):
+    # Corte histórico por fecha efectiva, sin anticipar recepciones o descontar dos veces.
+    snapshot={**data,'movimientos':[m for m in data['movimientos'] if (parse_date(m.get('fecha_movimiento')) or date.max)<=day]}
+    allocation=allocate_preview(snapshot,plans,include_sublots=False)
+    pending=sum(r['Pendiente'] for r in allocation)
+    covered=sum(r['Cubierto simulado'] for r in allocation)
+    return dict(pending=pending,covered=covered,shortage=pending-covered,projected=stock-covered)
+
+
+def projection_markup(projected):
+    p=projected
+    return (f'<div class="smart-projection"><div><small>Stock proyectado</small><strong>{fmt(p["projected"])} HI</strong></div>'
+            f'<div><small>Pendiente compatible</small><b>{fmt(p["covered"])} / {fmt(p["pending"])} HI</b></div>'
+            + (f'<small class="smart-pro-alert">Faltante compatible: {fmt(p["shortage"])} HI</small>' if p['shortage'] else '')
+            + '<small>Simulación al corte · sin ingresos futuros ni reserva.</small></div>')
+
+
+def smart_age_distribution(totals, inv=()):
     specs=(('Óptimo','0–7','#094780'),('Aceptable','8–9','#80a9cd'),('Intermedio','10–12','#ed701b'),('Crítico','13+','#b42332'),('Sin datos','—','#94a3b8'))
     total=sum(totals.get(level,0) for level,_,_ in specs)
     if not total: return '<div class="smart-age"><span>Sin stock positivo para clasificar.</span></div>'
+    avg,valid=weighted_storage(inv)
+    avg_label=f'{avg:.1f} días' if avg is not None else 'Sin datos'
+    delta=avg-STORAGE_GOAL if avg is not None else None
+    avg_note=('Objetivo: 7 días' if delta is None else f'{abs(delta):.1f} días '+('sobre' if delta>0 else 'bajo')+' el objetivo de 7 días' if abs(delta)>=0.05 else 'En objetivo de 7 días')
+    coverage=f' · {valid/total*100:.1f}% con postura válida' if valid<total else ''
+    weighted=f'<div class="smart-weighted"><div><small>Promedio ponderado</small><strong>{avg_label}</strong></div><small>{avg_note}{coverage}</small></div>'
     bars=[]; rows=[]
     for level,age,color in specs:
         q=totals.get(level,0)
@@ -2930,17 +3099,17 @@ def smart_age_distribution(totals):
         pct=q/total*100
         if q: bars.append(f'<span style="width:{pct:.8f}%;background:{color}" title="{level}: {fmt(q)} HI"></span>')
         rows.append(f'<div class="smart-age-row"><span><i style="background:{color}"></i>{level} <small>{age}</small></span><strong>{fmt(q)}</strong><small>{pct:.1f}%</small></div>')
-    return f'<div class="smart-age"><div class="smart-age-head"><b>Antigüedad del stock</b><small>{totals.get("Óptimo",0)/total*100:.1f}% en objetivo</small></div><div class="smart-age-track" role="img" aria-label="Distribución del stock positivo por antigüedad">{"".join(bars)}</div>{"".join(rows)}</div>'
+    return f'<div class="smart-age"><div class="smart-age-head"><b>Antigüedad del stock</b><small>{totals.get("Óptimo",0)/total*100:.1f}% en objetivo</small></div>{weighted}<div class="smart-age-track" role="img" aria-label="Distribución del stock positivo por antigüedad">{"".join(bars)}</div>{"".join(rows)}</div>'
 
 
-def regional_panel60(regional, scope, totals=None):
+def regional_panel60(regional, scope, totals=None, inv=()):
     largest=max((abs(q) for _,q in regional),default=0)
     rows=[]
     for p,q in regional:
         width=100*abs(q)/largest if largest else 0
         rows.append(f'<div class="region-row"><span>{html.escape(PLANTAS[p])}</span><div class="region-track" aria-hidden="true"><span class="{"negative" if q<0 else ""}" style="width:{width:.2f}%"></span></div><strong>{html.escape(fmt(q))}</strong></div>')
     heading='Disponibilidad por planta' if scope=='REG' else 'Disponibilidad de planta'
-    return f'<section class="region-panel smart-region"><h3>{heading}</h3><div class="region-caption">Saldo HI a la fecha de consulta</div><div class="region-rows">{"".join(rows)}</div>{smart_age_distribution(totals or {})}</section>'
+    return f'<section class="region-panel smart-region"><h3>{heading}</h3><div class="region-caption">Saldo HI a la fecha de consulta</div><div class="region-rows">{"".join(rows)}</div>{smart_age_distribution(totals or {},inv)}</section>'
 
 
 def home_report60(scope, day, mode, plants):
@@ -2973,8 +3142,10 @@ def show_home_simple(data,scope):
         title='Todo listo para comenzar' if not inv and not moves else 'Sin programación para esta fecha'
         detail='Importa el stock y la programación, o selecciona una fecha con registros.' if not inv and not moves else 'Puedes importar un plan cuando lo recibas.'
         activity=f'<section class="activity-panel"><div class="activity-head"><span class="activity-icon">{home_icon56("activity")}</span><strong class="activity-title">{title}</strong></div><div class="activity-copy"><small>{detail}</small></div></section>'
+    if planned>0 and not any(r['saldo']<0 for r in inv):
+        activity=activity.removesuffix('</section>')+projection_markup(stock_projection(data,plans,day,stock))+'</section>'
     alert_totals=storage_alert_totals(inv)
-    cards.extend([activity,regional_panel60(summary['regional'],scope,alert_totals)])
+    cards.extend([activity,regional_panel60(summary['regional'],scope,alert_totals,inv)])
     st.markdown('<div class="home-dashboard"><div class="home-grid">'+''.join(cards)+'</div></div>',unsafe_allow_html=True)
     if any(r['saldo']<0 for r in inv): st.error('Hay saldos negativos. Revisa Auditoría antes de registrar nuevas operaciones.')
     storage_alerts(inv, totals=alert_totals, include_age=False)
@@ -3049,6 +3220,39 @@ def show_load_simple(data,scope):
         else: show_loads(data,scope)
 
 
+def show_load_correction(data, scope):
+    with st.expander('Corregir o revertir una carga'):
+        st.caption('Corrige una línea de carga registrada. Se conserva la original y se registra una reversión y, si corresponde, una nueva salida en la fecha efectiva original. Solo para errores de registro, no para devoluciones físicas.')
+        active=[m for m in effective_loads(data) if scope=='REG' or m['planta']==scope]
+        if not active:
+            st.info('No hay cargas vigentes para corregir.'); return
+        parts={p['id_partida']:p for p in data['partidas']}
+        active=sorted(active,key=lambda m:(m['fecha_movimiento'],m.get('creado_en','')),reverse=True)
+        mapping={m['id_movimiento']:m for m in active}
+        def label(mid):
+            m=mapping[mid]; p=parts.get(m['id_partida'],{}); d=parse_date(m['fecha_movimiento'])
+            return f'{d:%d/%m/%Y} · {PLANTAS[m["planta"]]} · Lote {p.get("lote","?")} · {m["id_maquina"]} · {fmt(m["cantidad"])} HI · {m["documento"]} · {mid[-6:]}' if d else mid
+        mid=st.selectbox('Carga original',list(mapping),format_func=label,key=context_key('pro_corr_pick',scope,tuple(mapping)))
+        old=mapping[mid]
+        qty=st.number_input('Cantidad HI correcta (0 = reversión total)',min_value=0,value=number(old['cantidad']),step=1,key=context_key('pro_corr_qty',mid))
+        doc=st.text_input('Documento de corrección',key=context_key('pro_corr_doc',mid))
+        operator=operation_operator('pro_corr_resp_'+mid)
+        reason=st.text_area('Motivo de la corrección',key=context_key('pro_corr_reason',mid))
+        st.caption(f'Original: {fmt(old["cantidad"])} HI · corregida: {fmt(qty)} HI · variación neta del stock: {number(old["cantidad"])-int(qty):+,} HI. Las consultas históricas reflejarán la corrección; el Kardex conserva ambos registros.')
+        ready=False
+        if int(qty)!=number(old['cantidad']) and doc.strip() and operator.strip() and reason.strip():
+            try:
+                correction_rows(data,mid,int(qty),doc,operator,reason); ready=True
+                st.success('Corrección validada. Aún no se ha guardado.')
+            except ValueError as exc: st.warning(str(exc))
+        sure=st.checkbox('Confirmo que es un error de registro y que la cantidad corregida es real.',key=confirm_key('pro_corr_sure',mid,qty,doc,operator,reason))
+        if st.button('Guardar corrección',type='primary',disabled=not ready or not sure,key='pro_corr_save',use_container_width=True):
+            try:
+                fresh=read_fresh(); moves=correction_rows(fresh,mid,int(qty),doc,operator,reason)
+                batch_write({'movimientos':moves}); result('Corrección registrada. Kardex, stock y reporte actualizados.')
+            except Exception as exc: friendly_error(exc)
+
+
 def show_moves_simple(data,scope,view=None):
     if view is None: view=st.radio('Operación',['Kardex','Ingreso','Transferencia','Baja / ajuste','Conteo físico'],horizontal=True,key='moves_view51',label_visibility='collapsed')
     if view=='Ingreso': show_receipts(data,scope)
@@ -3069,6 +3273,7 @@ def show_moves_simple(data,scope,view=None):
             delta=number(m['variacion']); rows.append({'Fecha':m['fecha_movimiento'],'Planta':PLANTAS.get(m['planta'],m['planta']),'Lote':lot,'Movimiento':m['tipo'],'Entrada HI':max(0,delta),'Salida HI':max(0,-delta),'Documento':m['documento'],'Responsable':m['responsable']})
         frame(rows[:400],510); csv_download('Descargar kardex',rows,'kardex_hi.csv')
         if len(rows)>400: st.caption('Se muestran los 400 movimientos más recientes. La descarga contiene todos los registros filtrados.')
+        show_load_correction(data,scope)
 
 
 # Manual en vivo: navega a las pantallas reales mediante los mismos callbacks.
