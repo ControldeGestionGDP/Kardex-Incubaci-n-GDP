@@ -661,6 +661,10 @@ def smart_validate_write(data, groups):
             if qty<=0 or qty>pending.get(key,0): raise ValueError('La cantidad pendiente de recepción cambió. Actualiza los datos.')
             pending[key]-=qty
     validate_receipt_duplicates(data, groups.get('partidas',[]))
+    validate_receipt_lines(data, groups.get('partidas',[]))
+    for p in groups.get('partidas',[]):
+        if p.get('origen')=='EXTERNO' and not any(w['id_almacen']==p['almacen'] for w in plant_warehouses(data,p['planta'])):
+            raise ValueError('El almacén de la recepción ya no está activo.')
     for p in groups.get('partidas',[]):
         if p.get('origen')=='APERTURA STOCK' and any(x['planta']==p['planta'] and x['almacen']==p['almacen'] for x in data['partidas']):
             raise ValueError('El almacén ya tiene apertura o historial. Actualiza y utiliza conciliación.')
@@ -1986,6 +1990,13 @@ button:focus-visible, input:focus-visible, [role="combobox"]:focus-visible {outl
  [data-testid="stMain"] [class*="st-key-ui_nav_3_"] [data-testid="stButton"] button{min-height:52px;padding:6px;}
 }
 
+/* Smart Flow: resumen de recepción y datos compactos por máquina. */
+.flow-receipt-summary{background:var(--dp-blue);color:#fff;border-radius:13px;padding:15px 18px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px 24px;}
+.flow-receipt-summary small{display:block;font-size:.77rem;color:#fff;line-height:1.4;}
+.flow-receipt-summary strong{display:block;font-size:1.4rem;font-weight:740;line-height:1.3;font-variant-numeric:tabular-nums;}
+.inc-flow-meta{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-height:40px;width:100%;color:var(--dp-blue);font-size:.71rem;line-height:1.35;overflow-wrap:anywhere;}
+.inc-flow-meta strong{font-size:.82rem;font-weight:700;}.inc-busy .inc-flow-meta span{color:#a75b0b;}
+@media(max-width:480px){.flow-receipt-summary{padding:13px;gap:10px;}.flow-receipt-summary strong{font-size:1.16rem;}}
 </style>""", unsafe_allow_html=True)
 
 
@@ -2134,64 +2145,175 @@ def show_inventory(data, scope):
     st.caption(STORAGE_LEGEND)
 
 
+def receipt_reference_options(data, index, lot):
+    """Identidades explícitas: no deducir el año PR de la fecha de postura."""
+    year,base,_=lot_parts(lot)
+    if not base: return []
+    found=set()
+    for pr,farm in index.get(base,[]):
+        y,b,_=lot_parts(pr)
+        if y and b==base and (not year or y==year) and txt(farm):
+            found.add((f'{y}-{b}',txt(farm)))
+    # El historial es una alternativa cuando el maestro no está disponible.
+    if not found:
+        for r in data['partidas']+data['planes']:
+            y,b,_=lot_parts(r.get('lote_pr'))
+            farm=txt(r.get('granja'))
+            if y and b==base and (not year or y==year) and farm:
+                found.add((f'{y}-{b}',farm))
+    return sorted(found)
+
+
+def receipt_age_reference(data, pr, farm, posture):
+    """Usar solo edad verificable para la misma identidad y fecha de postura."""
+    if not pr or not farm: return None
+    ages={number(r.get('edad_repro')) for r in data['partidas']+data['planes']
+          if norm(r.get('lote_pr'))==norm(pr) and norm(r.get('granja'))==norm(farm)
+          and parse_date(r.get('fecha_postura'))==posture and 0<number(r.get('edad_repro'))<=100}
+    return next(iter(ages)) if len(ages)==1 else None
+
+
+def receipt_lot_display(lot):
+    year,base,suffix=lot_parts(lot)
+    return ' '.join(filter(None,(base,suffix))) if base else source_id(lot)
+
+
+def receipt_business_key(p):
+    # La misma línea de guía no se registra otra vez cambiando únicamente la cantidad.
+    return (txt(p.get('planta')),txt(p.get('almacen')),receipt_lot_display(p.get('lote')),
+            txt(p.get('tipo_hi')),parse_date(p.get('fecha_ingreso')),parse_dt(p.get('fecha_postura')),
+            norm(p.get('documento')))
+
+
+def validate_receipt_lines(data, parts):
+    if not any(p.get('origen')=='EXTERNO' for p in parts): return
+    previous={receipt_business_key(p) for p in data['partidas'] if p.get('origen')=='EXTERNO'}
+    for p in parts:
+        if p.get('origen')!='EXTERNO': continue
+        key=receipt_business_key(p)
+        if key in previous:
+            raise ValueError('Esta línea de guía ya existe (lote, postura, clase y recepción). Revisa el historial; no repitas el ingreso cambiando la cantidad.')
+        previous.add(key)
+
+
+def receipt_groups(data, draft, plant, wh, fecha, doc, operator, token):
+    if not draft or not txt(doc) or not txt(operator):
+        raise ValueError('Agrega al menos una partida y completa guía y responsable.')
+    if not isinstance(fecha,date) or fecha>now().date(): raise ValueError('Fecha de recepción inválida.')
+    if not any(w['id_almacen']==wh for w in plant_warehouses(data,plant)):
+        raise ValueError('El almacén ya no está activo en esta planta.')
+    parts,moves=[],[]
+    for r in draft:
+        fp=parse_dt(r.get('postura')); qty=number(r.get('cantidad'),-1); age=number(r.get('edad'),-1)
+        if not txt(r.get('lote')) or not fp or fp.date()>fecha or qty<=0 or not 0<=age<=100 or r.get('clase') not in TIPOS_HI:
+            raise ValueError('Revisa lote, postura, cantidad, edad y clase de cada partida.')
+        pid=stable('PART','RECEPCION',token,r['id'])
+        part=fields('partidas',dict(id_partida=pid,planta=plant,almacen=wh,lote=receipt_lot_display(r['lote']),
+            lote_pr=r.get('pr',''),granja=r.get('granja',''),procedencia=r.get('granja',''),tipo_hi=r['clase'],
+            fecha_postura=fp.isoformat(timespec='seconds'),edad_repro=age or '',fecha_ingreso=fecha.isoformat(),
+            cantidad_inicial=qty,documento=txt(doc),responsable=txt(operator),ubicacion=r.get('ubicacion',''),
+            observacion=r.get('nota',''),origen='EXTERNO',creado_en=stamp()))
+        parts.append(part)
+        moves.append(make_mov(token,part,'INGRESO',qty,fecha,txt(doc),txt(operator),obs=r.get('nota',''),mid=stable('MOV',pid)))
+    validate_receipt_duplicates(data,parts)
+    validate_receipt_lines(data,parts)
+    return {'partidas':parts,'movimientos':moves}
+
+
+def receipt_remove_line(key,rid):
+    st.session_state[key]=[r for r in st.session_state.get(key,[]) if r['id']!=rid]
+
+
 def show_receipts(data, scope):
-    st.subheader("Registrar recepción de HI")
-    st.caption("Registra únicamente huevos recién recibidos que aún no estén incluidos en el kardex. Las recepciones de transferencias entre plantas se confirman en Transferencia.")
-    plant, wh = operation_scope(data, scope, "rec")
-    with st.form(confirm_key("form_receipt",plant,wh), clear_on_submit=False):
-        c1,c2,c3 = st.columns(3)
-        lote = c1.text_input("Lote de reproductoras *")
-        clase = c2.selectbox("Clase HI", TIPOS_HI)
-        qty = c3.number_input("Cantidad HI *", min_value=1, step=1)
-        c4,c5,c6 = st.columns(3)
-        fecha = c4.date_input("Fecha de recepción *", value=now().date(), max_value=now().date())
-        fp = c5.date_input("Fecha de postura *", value=now().date(), max_value=now().date())
-        hp = c6.time_input("Hora de postura (si se conoce)", value=dt_time(0,0), step=1800)
-        c7,c8,c9 = st.columns(3)
-        edad = c7.number_input("Edad reproductoras (semanas)", 0, 100, value=0)
-        granja = c8.text_input("Granja / proveedor")
-        ubicacion = c9.text_input("Ubicación / cámara", placeholder="Ej. Estante 2")
-        c10,c11 = st.columns(2)
-        doc = c10.text_input("Guía / documento *")
-        operator = c11.text_input("Responsable *", value=st.session_state.get("operador", ""))
-        note = st.text_area("Observaciones sanitarias y de recepción", height=75)
-        confirm = st.checkbox("Confirmo que los datos y la cantidad corresponden a una recepción real")
-        submitted = st.form_submit_button("Registrar recepción", type="primary")
-    if submitted:
+    st.subheader('Registrar recepción de HI')
+    st.caption('Una guía puede contener varios lotes. Agrega las partidas y registra la recepción una sola vez. Las transferencias se confirman en su propio módulo.')
+    plant,wh=operation_scope(data,scope,'rec')
+    draft_key=context_key('flow_receipt_draft',plant,wh)
+    epoch=st.session_state.get('confirm_epoch',0)
+    key=lambda name:context_key('flow_rec_'+name,plant,wh,epoch)
+    draft=st.session_state.setdefault(draft_key,[])
+    header_key=draft_key+'_header'
+    previous=st.session_state.get(header_key,{}) if draft else {}
+    a,b=st.columns(2,gap='small')
+    fecha=a.date_input('Fecha de recepción *',value=previous.get('fecha',now().date()),max_value=now().date(),format='DD/MM/YYYY',key=key('date'))
+    doc=b.text_input('Guía / documento *',value=previous.get('doc',''),key=key('doc'),placeholder='Número de guía')
+    st.session_state[header_key]={'fecha':fecha,'doc':doc}
+    operator=operation_operator(key('operator'))
+    index=quality_widget('flow_rec_master',quiet=True)
+    generation=st.session_state.get(key('line_version'),0)
+    lk=lambda name,*ctx:context_key('flow_rec_line_'+name,plant,wh,epoch,generation,*ctx)
+    with st.container(border=True):
+        st.markdown('**Agregar partida**')
+        a,b,c=st.columns(3,gap='small')
+        lote=a.text_input('Lote de reproductoras *',key=lk('lot'),placeholder='Ej. 239 o 2026-239')
+        fp=b.date_input('Fecha de postura *',value=fecha,max_value=fecha,format='DD/MM/YYYY',key=lk('posture',fecha))
+        qty=c.number_input('Cantidad HI *',min_value=0,value=0,step=1,key=lk('qty'))
+        options=receipt_reference_options(data,index,lote)
+        pr=''; suggested_farm=''
+        if len(options)==1:
+            pr,suggested_farm=options[0]
+            st.caption(f'Referencia identificada: {pr} · {suggested_farm}')
+        elif options:
+            choice=st.selectbox('Confirma el lote PR y la granja',[None,*options],format_func=lambda x:'Selecciona una referencia' if x is None else f'{x[0]} · {x[1]}',key=lk('identity',lote,tuple(options)))
+            if choice: pr,suggested_farm=choice
+        else:
+            year,base,_=lot_parts(lote)
+            if year and base: pr=f'{year}-{base}'
+        a,b=st.columns(2,gap='small')
+        farm=a.text_input('Granja / proveedor',value=suggested_farm,key=lk('farm',lote,pr,suggested_farm))
+        suggested_age=receipt_age_reference(data,pr,farm,fp)
+        age=b.number_input('Edad reproductora (semanas)',min_value=0,max_value=100,value=suggested_age or 0,step=1,key=lk('age',lote,pr,farm,fp,suggested_age))
+        st.caption(('Edad sugerida por registros de la misma fecha de postura.' if suggested_age else 'Edad sin referencia verificable: ingrésala si la conoces; 0 significa sin dato.')+f' · {qty/HI_CAJA:,.2f} cajas equivalentes')
+        with st.expander('Más datos de la partida (opcional)'):
+            a,b,c=st.columns(3,gap='small')
+            clase=a.selectbox('Clase HI',TIPOS_HI,key=lk('class'))
+            hp=b.time_input('Hora de postura',value=dt_time(0,0),step=1800,key=lk('hour'))
+            ubicacion=c.text_input('Ubicación / cámara',key=lk('location'))
+            note=st.text_area('Observaciones sanitarias y de recepción',key=lk('note'),height=75)
+        if st.button('Agregar partida',type='primary',use_container_width=True,key=lk('add'),disabled=not txt(lote) or qty<=0 or (bool(options) and not pr)):
+            new=dict(id=uid('LINEA'),lote=receipt_lot_display(lote),pr=pr,granja=txt(farm),postura=datetime.combine(fp,hp).isoformat(timespec='seconds'),cantidad=int(qty),edad=int(age),clase=clase,ubicacion=ubicacion,nota=note)
+            duplicate=any((receipt_lot_display(r['lote']),r['postura'],r['clase'])==(new['lote'],new['postura'],new['clase']) for r in draft)
+            if duplicate: st.warning('Esta partida ya está en la recepción. Retírala y vuelve a agregar la cantidad correcta.')
+            else:
+                st.session_state[draft_key]=[*draft,new]
+                st.session_state[key('line_version')]=generation+1
+                st.rerun()
+    if draft:
+        total=sum(r['cantidad'] for r in draft)
+        st.markdown('**Recepción en preparación**')
+        for r in draft:
+            with st.container(border=True):
+                a,b=st.columns([4,1],gap='small')
+                with a:
+                    st.markdown(f"**Lote {html.escape(r['lote'])} · {fmt(r['cantidad'])} HI**")
+                    st.caption(f"{display_date_short(r['postura'])} · {r['granja'] or 'Granja sin dato'} · {str(r['edad'])+' sem.' if r['edad'] else 'Edad sin dato'} · {r['cantidad']/HI_CAJA:,.2f} cajas · {r['clase']}")
+                b.button('Retirar',key=key('remove_'+r['id']),on_click=receipt_remove_line,args=(draft_key,r['id']),use_container_width=True)
+        st.markdown(f'<div class="flow-receipt-summary"><div><small>Total de recepción · {len(draft)} partidas</small><strong>{fmt(total)} HI</strong></div><div><small>Cajas equivalentes</small><strong>{total/HI_CAJA:,.2f}</strong></div></div>',unsafe_allow_html=True)
+        missing=sum(not r['edad'] or not r['granja'] for r in draft)
+        if missing: st.caption(f'{missing} partidas con edad o granja pendiente. Se conservarán como datos sin identificar.')
+        ready=False
         try:
-            if not all([lote.strip(), doc.strip(), operator.strip(), confirm]):
-                raise ValueError("Completa lote, documento, responsable y confirmación.")
-            if fp > fecha:
-                raise ValueError("La postura no puede ser posterior a la recepción.")
-            token = pending_id("rec", "PART")
-            fresh = read_fresh()
-            require_unique(fresh, "partidas", "id_partida", token)
-            # Impide un doble ingreso accidental del mismo comprobante y partida.
-            equal = [p for p in fresh["partidas"] if p.get("planta") == plant
-                  and p.get("almacen") == wh and source_id(p.get("lote")) == source_id(lote)
-                  and p.get("tipo_hi") == clase and parse_date(p.get("fecha_ingreso")) == fecha
-                  and txt(p.get("fecha_postura")) == datetime.combine(fp, hp).isoformat(timespec="seconds")
-                  and txt(p.get("documento")).casefold() == doc.strip().casefold()
-                  and number(p.get("cantidad_inicial")) == int(qty)]
-            if equal:
-                raise ValueError("Ya existe una recepción idéntica (lote, clase, postura, cantidad, fecha y guía). "
-                                 "Verifica el registro antes de duplicarlo.")
-            part = fields("partidas", {"id_partida": token, "planta": plant, "almacen": wh,
-               "ubicacion": ubicacion, "lote": source_id(lote), "granja": granja,
-               "procedencia": granja, "tipo_hi": clase, "fecha_postura": datetime.combine(fp,hp).isoformat(timespec="seconds"),
-               "edad_repro": edad, "fecha_ingreso": fecha.isoformat(), "cantidad_inicial": int(qty),
-               "documento": doc, "responsable": operator, "observacion": note, "origen": "EXTERNO", "creado_en": stamp()})
-            mov = make_mov(token, part, "INGRESO", int(qty), fecha, doc, operator, obs=note)
-            batch_write({"partidas": [part], "movimientos": [mov]})
-            reset_id("rec")
-            result(f"Recepción creada: {fmt(qty)} HI del lote {lote} en {PLANTAS[plant]}.")
-        except Exception as exc:
-            friendly_error(exc)
-    rec = sorted((r for r in data["partidas"] if r.get("origen")=="EXTERNO" and r["planta"]==plant and r["almacen"]==wh), key=lambda r:(r["fecha_ingreso"],r.get("creado_en","")), reverse=True)
-    with st.expander("Recepciones recientes", expanded=False):
-        frame([{"Fecha": r["fecha_ingreso"], "Planta": PLANTAS.get(r["planta"],r["planta"]),
-           "Lote": r["lote"], "Clase": r["tipo_hi"], "Cantidad HI":number(r["cantidad_inicial"]),
-           "Guía": r["documento"], "Responsable": r["responsable"]} for r in rec[:50]], 310)
+            if txt(doc) and txt(operator):
+                receipt_groups(data,draft,plant,wh,fecha,doc,operator,'PREVIEW')
+                ready=True
+            else: st.caption('Completa la guía y el responsable para registrar la recepción.')
+        except ValueError as exc: st.warning(str(exc))
+        confirmed=st.checkbox('Confirmo que todas las partidas corresponden a una recepción real.',key=confirm_key('flow_rec_confirm',plant,wh,fecha,doc,operator,draft),disabled=not ready)
+        if st.button('Registrar recepción',type='primary',use_container_width=True,key=key('save'),disabled=not ready or not confirmed):
+            try:
+                if not confirmed: raise ValueError('Confirma la recepción antes de guardar.')
+                token=pending_id('flow_rec_'+draft_key,'REC')
+                groups=receipt_groups(data,draft,plant,wh,fecha,doc,operator,token)
+                batch_write(groups)
+                st.session_state.pop(draft_key,None)
+                st.session_state.pop(header_key,None)
+                reset_id('flow_rec_'+draft_key)
+                st.session_state['flow_receipt_success']=(plant,fecha,fmt(total),len(draft),txt(doc))
+                result(f'Recepción registrada: {fmt(total)} HI · {len(draft)} partidas · {PLANTAS[plant]}.')
+            except Exception as exc: friendly_error(exc)
+    rec=sorted((r for r in data['partidas'] if r.get('origen')=='EXTERNO' and r['planta']==plant and r['almacen']==wh),key=lambda r:(r['fecha_ingreso'],r.get('creado_en','')),reverse=True)
+    with st.expander('Recepciones recientes'):
+        frame([{'Fecha':display_date_short(r['fecha_ingreso']),'Lote':r['lote'],'Granja':r['granja'],'Cantidad HI':number(r['cantidad_inicial']),'Guía':r['documento'],'Responsable':r['responsable']} for r in rec[:50]],310)
 
 
 def show_loads(data, scope):
@@ -2262,9 +2384,6 @@ def show_loads(data, scope):
     if st.button("Confirmar carga de HI", type="primary", key="loading_save", disabled=not ready or not confirm, use_container_width=True):
         try:
             if not confirm: raise ValueError("Confirma que verificaste la carga.")
-            recent = read_fresh()
-            if not any(m["id_maquina"] == mid and m["id_planta"] == plant for m in active_machines(recent, plant)):
-                raise ValueError("La máquina no pertenece a esta planta.")
             commit_consumption("CARGA", "load", lines, plant, wh, fecha, doc, operator, machine=mid, obs=notes)
         except Exception as exc:
             friendly_error(exc)
@@ -2611,6 +2730,21 @@ def show_audit(data,scope):
         frame(filtered[-400:][::-1],525)
         csv_download("Descargar Kardex CSV",filtered,"IncubaTrack_Kardex.csv")
     with tab2:
+        with st.expander('Calidad de información del stock'):
+            current=[r for r in inventory(data) if r['saldo']>0 and scope in ('REG',r['planta'])]
+            total=sum(r['saldo'] for r in current)
+            checks=[('Granja',lambda r:bool(txt(r.get('granja')))),('Fecha de postura',lambda r:storage_days(r.get('fecha_postura'),now().date()) is not None),('Edad reproductora',lambda r:0<number(r.get('edad_repro'))<=100),('Documento',lambda r:bool(txt(r.get('documento'))))]
+            if total:
+                st.caption('Cobertura ponderada por HI con saldo positivo; no se cuentan partidas vacías.')
+                for label,test in checks:
+                    covered=sum(r['saldo'] for r in current if test(r))
+                    st.progress(covered/total,text=f'{label}: {covered/total:.1%} · {fmt(covered)} de {fmt(total)} HI')
+                missing=[{'Planta':PLANTAS.get(r['planta'],r['planta']),'Lote':r['lote'],'F. postura':display_date_short(r['fecha_postura']),'Saldo HI':r['saldo'],'Faltantes':', '.join(label for label,test in checks if not test(r))} for r in current if any(not test(r) for _,test in checks)]
+                if missing:
+                    frame(missing,300)
+                    csv_download('Exportar datos pendientes (CSV)',missing,'incubatrack_calidad_pendiente.csv')
+                else: st.caption('Todos los campos evaluados están completos.')
+            else: st.caption('Sin stock positivo para evaluar.')
         issues = audit_issues(data)
         if not issues:
             st.success("No se encontraron incidencias en los controles automatizados.")
@@ -2836,7 +2970,7 @@ def cached_quality(blob): return quality_index(blob)
 def local_quality(path, modified, size): return quality_index(Path(path).read_bytes())
 
 
-def quality_widget(key):
+def quality_widget(key,quiet=False):
     if practice_active():
         st.caption('Maestro de granjas de ejemplo · solo para práctica.')
         return practice_quality()
@@ -2864,7 +2998,7 @@ def quality_widget(key):
         except Exception:
             index={}
             st.warning('No se pudo leer el maestro. Sube Reproductoras Calidad desde este panel.')
-    if not index:
+    if not index and not quiet:
         st.caption('Granja pendiente de identificar. Puedes cargar el maestro en el panel anterior.')
     return index
 
@@ -3550,6 +3684,7 @@ def go_page(page, sub=None):
     # Adaptador para todos los accesos de la versión 5.2.
     clear_admin()
     st.session_state.pop('last_receipt60',None)
+    st.session_state.pop('flow_receipt_success',None)
     if page=='Importar' and sub=='Programación':
         page,sub='Confirmar','Importar Excel'
     if page=='Stock HI':
@@ -3741,6 +3876,15 @@ def show_machine_availability(data, scope):
         mid=inline[1]
         show_incubation_detail(data,plant,mid,states[mid])
         st.button('Cerrar detalle',key='one_inc_inline_close',on_click=incubation_close_inline,use_container_width=True)
+    # Calcular solo el volumen de las máquinas ocupadas visibles.
+    volumes={}
+    by_machine=defaultdict(list)
+    for m in data['movimientos']:
+        if m.get('id_maquina'): by_machine[m['id_maquina']].append(m)
+    for m in visible:
+        mid=m['id_maquina']; state=states[mid]
+        if state['status']=='Ocupada':
+            volumes[mid]=incubation_cycle_volume({**data,'movimientos':by_machine[mid]},mid,state)
     for offset in range(0,len(visible),6):
         row=st.columns(6,gap='small')
         for col,m in zip(row,visible[offset:offset+6]):
@@ -3752,7 +3896,11 @@ def show_machine_availability(data, scope):
                 card_kwargs={'key':card_key} if 'key' in inspect.signature(st.container).parameters else {}
                 with st.container(border=True,**card_kwargs):
                     selection='<span class="inc-selection-label">✓ Seleccionada</span>' if selected_now else ''
-                    st.markdown(f'<div class="inc-machine-tile {"inc-busy" if is_busy else "inc-free"} {"inc-selected" if selected_now else ""}"><div class="inc-selection-line">{selection}</div>{incubation_icon(is_busy)}<b>{html.escape(mid)}</b><small><i></i>{"En incubación" if is_busy else "Disponible"}</small></div>',unsafe_allow_html=True)
+                    cycle=states[mid]
+                    days=(now().date()-cycle['day']).days if is_busy and cycle.get('day') else None
+                    qty=volumes.get(mid)
+                    extra=(f'<div class="inc-flow-meta"><strong>{fmt(qty)+" HI" if qty is not None else "HI sin dato"}</strong><span>{str(days)+" días transcurridos" if days is not None and days>=0 else "Fecha sin dato"}</span></div>' if is_busy else '<div class="inc-flow-meta"><span>Lista para cargar</span></div>')
+                    st.markdown(f'<div class="inc-machine-tile {"inc-busy" if is_busy else "inc-free"} {"inc-selected" if selected_now else ""}"><div class="inc-selection-line">{selection}</div>{incubation_icon(is_busy)}<b>{html.escape(mid)}</b><small><i></i>{"En incubación" if is_busy else "Disponible"}</small>{extra}</div>',unsafe_allow_html=True)
                     st.button('Ver ciclo' if is_busy else 'Cargar',key=context_key('inc_tile',plant,mid),use_container_width=True,on_click=incubation_action,args=(plant,mid,is_busy),help=('Consultar ciclo de ' if is_busy else 'Preparar carga en ')+mid)
     with st.expander('Historial de ciclos'):
         ids=[m['id_maquina'] for m in machines]
@@ -4166,7 +4314,7 @@ GUIDE_STEPS = (
      "Abre el menú lateral (en el celular, pulsa »). En Planta elige tu sede y escribe tu nombre en Responsable. En Inicio, Fecha de consulta cambia el corte; Stock HI es el saldo disponible, Programado es el plan del día y Cargado son las salidas reales.",
      "Localiza Operación diaria. Sus tarjetas son accesos directos a las tareas habituales."),
     ("Stock HI: inventario y recepción", "Importar", "Stock HI",
-     "En Stock HI elige Importar Excel para abrir o conciliar el inventario físico (hoja Stock). Para nuevos ingresos que aún no estén registrados, elige Registrar recepción y completa lote, postura, cantidad y guía. Si falta la granja al importar, usa el maestro Reproductoras Calidad.",
+     "En Stock HI elige Importar Excel para abrir o conciliar el inventario físico (hoja Stock). Para nuevos ingresos que aún no estén registrados, elige Registrar recepción, completa la guía, agrega uno o varios lotes con postura y cantidad, revisa el total y confirma una sola vez. Si falta la granja al importar, usa el maestro Reproductoras Calidad.",
      "Comprueba la fecha efectiva del corte, las llegadas posteriores y los HI incluidos. En una primera apertura, confirma solo si corresponde al saldo físico. Si ya hay historial, revisa las diferencias: no se suman al stock automáticamente."),
     ("Importar programación", "Importar", "Programación",
      "En Cargas, abre Programación. Si ya existe un plan, pulsa Importar Excel. Elige el archivo de Planeamiento (hoja TD) y revisa fechas, lotes, cantidades e incubadora (columna L).",
@@ -4489,6 +4637,18 @@ def live_guide(data):
         c.button("Salir de práctica",key="guide_close",on_click=guide_close,use_container_width=True)
 
 
+def flow_receipt_stock(plant):
+    smart_open_stock(now().date(),'Todos')
+    st.session_state['global_plant']=plant
+
+
+def flow_next_load(plant):
+    go_page('Confirmar','Incubadoras')
+    st.session_state['inc_return_plant12']=plant
+    if st.session_state.get('global_plant','REG') not in ('REG',plant):
+        st.session_state['global_plant']=plant
+
+
 def dismiss_receipt60():
     st.session_state.pop('last_receipt60',None)
 
@@ -4562,9 +4722,17 @@ def main():
     if receipt:
         notice,report=receipt
         st.markdown(f'<div class="receipt-note" role="status"><strong>{"Operación de práctica" if practice_active() else "Operación registrada"}</strong><br>{html.escape(notice)}</div>',unsafe_allow_html=True)
-        a,b=st.columns([2,1])
-        a.button('Consultar carga registrada',on_click=open_real_report53,args=report,key='notice53_report',use_container_width=True)
-        b.button('Cerrar aviso',on_click=dismiss_receipt60,key='notice60_close',use_container_width=True)
+        a,b,c=st.columns([2,2,1],gap='small')
+        a.button('Ver reporte',on_click=open_real_report53,args=report,key='notice53_report',use_container_width=True)
+        b.button('Siguiente carga',type='primary',on_click=flow_next_load,args=(report[0],),key='flow_next_load',use_container_width=True)
+        c.button('Cerrar',on_click=dismiss_receipt60,key='notice60_close',use_container_width=True)
+    reception=st.session_state.get('flow_receipt_success')
+    if reception and st.session_state.get('main_nav53')=='Importar' and st.session_state.get('import_kind53')=='Recepción':
+        plant,day,total,n,doc=reception
+        st.markdown(f'<div class="receipt-note" role="status"><strong>Recepción registrada</strong><br>{html.escape(total)} HI · {n} partidas · {html.escape(PLANTAS[plant])} · {html.escape(doc)}</div>',unsafe_allow_html=True)
+        a,b=st.columns(2,gap='small')
+        a.button('Ver stock',key='flow_rec_view_stock',on_click=flow_receipt_stock,args=(plant,),use_container_width=True)
+        b.button('Nueva recepción',key='flow_rec_next',type='primary',on_click=go_page,args=('Importar','Recepción'),use_container_width=True)
     admin=st.session_state.get('admin_view','')
     # Una sesión abierta en la antigua migración vuelve al inicio al actualizar.
     if admin=='Migrar versión 4':
