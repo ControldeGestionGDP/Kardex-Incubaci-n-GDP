@@ -3221,7 +3221,6 @@ def main():
             st.button('Manual en vivo',key='guide_sidebar_open',on_click=guide_intro,use_container_width=True,**({'icon':':material/help_outline:'} if supports_icon else {}))
         if practice_active():
             st.warning('PRÁCTICA · datos ficticios. Ningún registro va a Google Sheets.')
-        st.caption('IncubaTrack · 6.2')
     if st.session_state.get('practice_intro'):
         show_practice_intro()
         return
