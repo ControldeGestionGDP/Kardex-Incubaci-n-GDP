@@ -1181,8 +1181,9 @@ def manual_load_lines(data, plant, wh, fecha, mid):
     if not review:
         with left:
             st.markdown(f'<div class="sl-heading"><span class="sl-icon">{home_icon56("stock")}</span><div><b>Inventario disponible</b><small>Más antiguos primero · {len(opts)} partidas al corte</small></div></div>',unsafe_allow_html=True)
-            q=st.text_input('Buscar lote o granja',placeholder='Ej. 239',key=context_key('loading_search',plant,wh))
-            state=st.selectbox('Antigüedad',['Todos','Óptimo','Aceptable','Intermedio','Crítico','Sin datos'],key=context_key('loading_filter',plant,wh))
+            search_col,filter_col=st.columns([1.5,1],gap='small')
+            q=search_col.text_input('Buscar lote o granja',placeholder='Ej. 239',key=context_key('loading_search',plant,wh))
+            state=filter_col.selectbox('Antigüedad',['Todos','Óptimo','Aceptable','Intermedio','Crítico','Sin datos'],key=context_key('loading_filter',plant,wh))
             rows=loading_filter(opts,q,state,fecha)
             if not rows: st.info('No hay partidas con saldo que coincidan con los filtros a esta fecha.')
             else:
@@ -1196,31 +1197,28 @@ def manual_load_lines(data, plant, wh, fecha, mid):
                         prev.button('‹',key=context_key('one_prev',page_key),disabled=page==1,on_click=loading_set_page,args=(page_key,page-1),use_container_width=True,help='Página anterior')
                         info.markdown(f'<div class="one-page-label"><b>{(page-1)*page_size+1}–{min(page*page_size,len(rows))} de {len(rows)}</b><small>Página {page} / {pages}</small></div>',unsafe_allow_html=True)
                         next_.button('›',key=context_key('one_next',page_key),disabled=page==pages,on_click=loading_set_page,args=(page_key,page+1),use_container_width=True,help='Página siguiente')
-                if not mobile_device():
-                    table_head,action_head=st.columns([5,1.65],gap='small')
-                    with table_head: st.markdown('<div class="sl-table-head"><span>Lote / Granja</span><span>F. postura</span><span>Edad</span><span>Días alm.</span><span>Disponible HI</span></div>',unsafe_allow_html=True)
-                    with action_head: st.markdown('<div class="sl-action-head">HI a agregar</div>',unsafe_allow_html=True)
                 keyed_inventory='key' in inspect.signature(st.container).parameters
-                with st.container(**({'key':'loading_inventory_compact'} if keyed_inventory else {})):
+                with st.container(**({'key':'loading_inventory_compact15'} if keyed_inventory else {})):
+                    if not mobile:
+                        st.markdown('<div class="sl15-list-head"><span>Lote / Granja</span><span>F. postura</span><span>Edad</span><span>Días alm.</span><span>Disponible HI</span><span>HI a agregar</span></div>',unsafe_allow_html=True)
                     for r in rows[(page-1)*page_size:page*page_size]:
-                        rid=r['id_partida']; chosen=rid in draft
-                        row_key=context_key('loading_compact_row',ctx,rid)
+                        rid=r['id_partida']; chosen=rid in draft; cap=int(r['saldo'])
+                        row_key=context_key('loading_compact_row15',ctx,rid)
                         with st.container(border=True,**({'key':row_key} if keyed_inventory else {})):
-                            info,action=st.columns([5,1.65],gap='small')
+                            info,qty_col,add_col,all_col=st.columns([5.3,1.65,1.05,.8],gap='small')
                             with info:
-                                st.markdown(loading_row(r,fecha,duplicates[(txt(r['lote']),txt(r['fecha_postura'])[:10])]>1).replace('sl-row','sl-row sl-inventory-row',1),unsafe_allow_html=True)
-                            with action:
-                                if chosen:
-                                    st.button('✓ Agregado',key=context_key('loading_add',ctx,rid),disabled=True,use_container_width=True)
-                                else:
-                                    cap=int(r['saldo'])
-                                    entry=context_key('loading_pick_qty',ctx,rid,cap)
-                                    with st.container(**({'key':context_key('loading_compact_controls',ctx,rid)} if keyed_inventory else {})):
-                                        qty=st.number_input('HI a agregar',min_value=0,max_value=cap,value=0,step=1,key=entry,label_visibility='collapsed',help=f'Máximo disponible: {fmt(cap)} HI')
-                                        st.button('＋ Agregar',key=context_key('loading_add',ctx,rid),disabled=qty<=0,
-                                            on_click=loading_add_quantity,args=(ctx,rid,entry,cap),use_container_width=True)
-                                        st.button('Usar todo',key=context_key('loading_add_all',ctx,rid),on_click=loading_fill,args=(entry,cap),use_container_width=True)
-                st.caption('Indica los HI y pulsa Agregar. Usar todo completa la cantidad. Tus partidas se conservan al filtrar.')
+                                st.markdown(loading_row(r,fecha,duplicates[(txt(r['lote']),txt(r['fecha_postura'])[:10])]>1).replace('sl-row','sl-row sl-inventory-row15',1),unsafe_allow_html=True)
+                            if chosen:
+                                qty_col.markdown(f'<div class="sl15-added"><b>{fmt(draft[rid])} HI</b><small>En preparación</small></div>',unsafe_allow_html=True)
+                                add_col.markdown('<div class="sl15-check">✓ Agregado</div>',unsafe_allow_html=True)
+                                all_col.button('Retirar',key=context_key('loading_list_remove15',ctx,rid),on_click=loading_remove,args=(ctx,rid),use_container_width=True,help='Retirar esta partida del borrador')
+                            else:
+                                entry=context_key('loading_pick_qty',ctx,rid,cap)
+                                qty=qty_col.number_input('HI a agregar',min_value=0,max_value=cap,value=0,step=1,key=entry,label_visibility='collapsed',help=f'Máximo disponible: {fmt(cap)} HI')
+                                add_col.button('Agregar',key=context_key('loading_add',ctx,rid),disabled=qty<=0,type='primary',
+                                    on_click=loading_add_quantity,args=(ctx,rid,entry,cap),use_container_width=True)
+                                all_col.button('Todo',key=context_key('loading_add_all',ctx,rid),on_click=loading_fill,args=(entry,cap),use_container_width=True,help='Completar con todo el saldo disponible')
+                st.caption('Escribe la cantidad y pulsa Agregar. Todo completa el saldo. No se descuenta stock hasta confirmar.')
     if mobile and not review:
         if draft: st.markdown('<div class="one-review-space" aria-hidden="true"></div>',unsafe_allow_html=True)
         return []
@@ -1866,30 +1864,46 @@ button:focus-visible, input:focus-visible, [role="combobox"]:focus-visible {outl
  [data-testid="stDialog"] .inc-detail-grid{grid-template-columns:repeat(2,minmax(0,1fr));}
 }
 
-/* One Click — Rev. 14: inventario de carga manual compacto. Los tres widgets
-   nativos conservan sus claves, callbacks, límites y validaciones. */
-[data-testid="stMain"] :is(.st-key-loading_inventory_compact[data-testid="stVerticalBlock"], .st-key-loading_inventory_compact [data-testid="stVerticalBlock"]) {gap:7px!important;}
-[data-testid="stMain"] [class*="st-key-loading_compact_row_"] {min-width:0;}
-[data-testid="stMain"] [class*="st-key-loading_compact_row_"] [data-testid="stHorizontalBlock"]:has(.sl-inventory-row) {align-items:center!important;gap:10px!important;}
-[data-testid="stMain"] [class*="st-key-loading_compact_row_"] [data-testid="stColumn"] {min-width:0!important;}
-.sl-inventory-row {padding:2px 0;line-height:1.35;}
-.sl-inventory-row small {margin-top:2px;}
-/* Streamlit renders a keyed container as a vertical block (or a wrapper).
-   Grid keeps the number field above the two actions without nested columns. */
-[data-testid="stMain"] :is([class*="st-key-loading_compact_controls_"][data-testid="stVerticalBlock"], [class*="st-key-loading_compact_controls_"] [data-testid="stVerticalBlock"]) {
- display:grid!important;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);align-items:center;gap:4px 6px!important;min-width:0;
+/* One Click — Rev. 15: lista operativa, controles nativos y adaptación al ancho real. */
+.sl-machine-context{color:var(--dp-blue);padding:5px 0;display:grid;gap:7px;}.sl-machine-context small{font-size:.78rem;}.sl-machine-context b{font-size:1.12rem;letter-spacing:-.02em;}
+[data-testid="stMain"] .st-key-one_load_tabs15{max-width:460px;}
+[data-testid="stMain"] .st-key-one_load_tabs15 [data-testid="stHorizontalBlock"]{flex-wrap:nowrap!important;gap:8px!important;}
+[data-testid="stMain"] .st-key-one_load_tabs15 [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]{flex:1 1 0!important;width:0!important;min-width:0!important;}
+[data-testid="stMain"] .st-key-loading_inventory_compact15{container-type:inline-size;min-width:0;}
+[data-testid="stMain"] :is(.st-key-loading_inventory_compact15[data-testid="stVerticalBlock"],.st-key-loading_inventory_compact15 [data-testid="stVerticalBlock"]){gap:6px!important;}
+.sl15-list-head{display:grid;grid-template-columns:1.25fr 1.12fr .65fr .95fr 1.12fr 3.5fr;gap:8px;font-size:.7rem;font-weight:650;color:var(--dp-muted);padding:2px 10px;}
+.sl-inventory-row15{padding:0;line-height:1.35;}.sl-inventory-row15:not(.sl-cart-row){grid-template-columns:minmax(0,1.25fr) minmax(0,1.12fr) minmax(0,.65fr) minmax(0,.95fr) minmax(0,1.12fr);}.sl-inventory-row15 .sl-lot{grid-column:auto!important;}.sl-inventory-row15 .sl-mobile-label{display:none;}.sl-inventory-row15 small{margin-top:2px;}.sl-inventory-row15 .sl-stock{text-align:right;}
+[data-testid="stMain"] [class*="st-key-loading_compact_row15_"]{min-width:0;border-radius:11px!important;border-color:var(--dp-line)!important;}
+[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"]:has(.sl-inventory-row15){border-radius:11px!important;border-color:var(--dp-line)!important;}
+[data-testid="stMain"] [class*="st-key-loading_compact_row15_"] [data-testid="stHorizontalBlock"]:has(.sl-inventory-row15){align-items:center!important;gap:8px!important;flex-wrap:nowrap!important;}
+[data-testid="stMain"] [class*="st-key-loading_compact_row15_"] [data-testid="stColumn"]{min-width:0!important;}
+[data-testid="stMain"] [class*="st-key-loading_compact_row15_"] [data-testid="stButton"] button{min-height:38px!important;font-size:.75rem;padding:5px 4px!important;line-height:1.2;white-space:normal;}
+[data-testid="stMain"] [class*="st-key-loading_compact_row15_"] [data-testid="stButton"] button p{font-size:.75rem;line-height:1.2;}
+[data-testid="stMain"] [class*="st-key-loading_compact_row15_"] [data-testid="stNumberInput"] input{min-width:0;font-size:.84rem;padding-inline:6px;}
+/* La entrada es de miles de huevos: escribir directamente es más rápido que pulsar +/−. Se mantienen ambos controles. */
+[data-testid="stMain"] [class*="st-key-loading_compact_row15_"] [data-testid="stNumberInput"] button{min-width:25px!important;padding:0!important;}
+.sl15-added{color:var(--dp-blue);font-size:.78rem;line-height:1.35;}.sl15-added small{display:block;font-size:.68rem;color:var(--dp-muted);}.sl15-check{font-size:.75rem;color:var(--dp-blue);font-weight:650;text-align:center;}
+/* En paneles estrechos, una línea de datos y una línea de acciones. No hay tres botones apilados. */
+@container(max-width:900px){
+ .sl15-list-head{grid-template-columns:1.25fr 1.12fr .65fr .95fr 1.12fr;}.sl15-list-head span:last-child{display:none;}
+ [data-testid="stMain"] [class*="st-key-loading_compact_row15_"] [data-testid="stHorizontalBlock"]:has(.sl-inventory-row15){display:grid!important;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr) minmax(0,.8fr);gap:6px 8px!important;}
+ [data-testid="stMain"] [class*="st-key-loading_compact_row15_"] [data-testid="stHorizontalBlock"]:has(.sl-inventory-row15)>[data-testid="stColumn"]{width:100%!important;max-width:100%!important;min-width:0!important;}
+ [data-testid="stMain"] [class*="st-key-loading_compact_row15_"] [data-testid="stHorizontalBlock"]:has(.sl-inventory-row15)>[data-testid="stColumn"]:first-child{grid-column:1/-1;}
+ .sl-inventory-row15:not(.sl-cart-row){grid-template-columns:minmax(0,1.25fr) minmax(0,1.12fr) minmax(0,.65fr) minmax(0,.95fr) minmax(0,1.12fr);}
+ .sl-inventory-row15 .sl-lot{grid-column:auto!important;}.sl-inventory-row15 .sl-mobile-label{display:none;}
 }
-[data-testid="stMain"] :is([class*="st-key-loading_compact_controls_"][data-testid="stVerticalBlock"], [class*="st-key-loading_compact_controls_"] [data-testid="stVerticalBlock"]) > :first-child {grid-column:1/-1;}
-[data-testid="stMain"] [class*="st-key-loading_compact_controls_"] :is([data-testid="stElementContainer"],[data-testid="stNumberInput"],[data-testid="stButton"]) {min-width:0!important;width:100%;margin:0!important;}
-[data-testid="stMain"] [class*="st-key-loading_compact_controls_"] [data-testid="stNumberInput"] input {min-width:0;}
-[data-testid="stMain"] [class*="st-key-loading_compact_controls_"] [data-testid="stButton"] button {min-height:36px!important;height:auto;padding:4px 5px!important;font-size:.74rem;white-space:normal;line-height:1.2;}
-[data-testid="stMain"] [class*="st-key-loading_compact_controls_"] [data-testid="stButton"] button p {font-size:.74rem;line-height:1.2;margin:0;}
-[data-testid="stMain"] [class*="st-key-loading_compact_controls_"] [class*="st-key-loading_add_all_"] button {min-height:36px!important;padding:3px 2px!important;}
+@container(max-width:460px){
+ .sl15-list-head{display:none;}.sl-inventory-row15:not(.sl-cart-row){grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 10px;}
+ .sl-inventory-row15 .sl-lot{grid-column:1/-1!important;}.sl-inventory-row15 .sl-stock{text-align:left;}.sl-inventory-row15 .sl-mobile-label{display:block;}
+ [data-testid="stMain"] [class*="st-key-loading_compact_row15_"] [data-testid="stHorizontalBlock"]:has(.sl-inventory-row15){grid-template-columns:minmax(0,1.6fr) minmax(0,1fr) minmax(0,.7fr);}
+}
 @media(max-width:900px){
- [data-testid="stMain"] [class*="st-key-loading_compact_row_"] [data-testid="stHorizontalBlock"]:has(.sl-inventory-row){gap:8px!important;}
- [data-testid="stMain"] [class*="st-key-loading_compact_controls_"] [data-testid="stButton"] button {min-height:44px!important;font-size:.83rem;}
- [data-testid="stMain"] [class*="st-key-loading_compact_controls_"] [data-testid="stButton"] button p {font-size:.83rem;}
- [data-testid="stMain"] [class*="st-key-loading_compact_controls_"] [class*="st-key-loading_add_all_"] button {min-height:44px!important;}
+ [data-testid="stMain"] [class*="st-key-loading_compact_row15_"] [data-testid="stButton"] button{min-height:44px!important;font-size:.8rem;}
+ [data-testid="stMain"] [class*="st-key-loading_compact_row15_"] [data-testid="stNumberInput"] input{font-size:16px;}
+}
+@media(max-width:360px){
+ [data-testid="stMain"] [class*="st-key-loading_compact_row15_"] [data-testid="stHorizontalBlock"]:has(.sl-inventory-row15){grid-template-columns:minmax(0,1fr) minmax(0,1fr);}
+ [data-testid="stMain"] [class*="st-key-loading_compact_row15_"] [data-testid="stHorizontalBlock"]:has(.sl-inventory-row15)>[data-testid="stColumn"]:nth-child(2){grid-column:1/-1;}
 }
 
 </style>""", unsafe_allow_html=True)
@@ -2102,7 +2116,15 @@ def show_receipts(data, scope):
 
 def show_loads(data, scope):
     header("Nueva carga manual", "Prepara las partidas y confirma los huevos que realmente ingresaron a la incubadora.")
-    plant, wh = operation_scope(data, scope, "load")
+    route=st.session_state.get('one_manual_route15')
+    if isinstance(route,(tuple,list)) and len(route)==2:
+        if scope not in ('REG',route[0]):
+            st.info('Cambiaste de planta. Vuelve a incubadoras para elegir una máquina de esta planta.')
+            return
+        # La planta de una carga abierta desde una incubadora no cambia por un rerun.
+        plant, wh = operation_scope(data, route[0], "load")
+    else:
+        plant, wh = operation_scope(data, scope, "load")
     configured = active_machines(data, plant)
     mach = available_machines(data, plant)
     if not configured:
@@ -2117,19 +2139,22 @@ def show_loads(data, scope):
     machine_ids = [m["id_maquina"] for m in mach]
     machine_key = context_key('loading_machine_choice', plant)
     requested = st.session_state.pop('inc_open_load', None)
-    if requested and requested[0] == plant:
-        st.session_state[machine_key] = requested[1] if requested[1] in machine_ids else None
-        if requested[1] not in machine_ids:
-            st.warning('La incubadora seleccionada ya no está disponible. Elige otra máquina.')
-    if machine_key not in st.session_state:
-        st.session_state[machine_key] = None
-    elif st.session_state[machine_key] not in machine_ids:
-        st.session_state[machine_key] = None
-    mid = a.selectbox("Incubadora *", machine_ids, index=None,
-        key=machine_key, placeholder='Selecciona una incubadora',
-        format_func=lambda id_: next((f'{m["nombre"]} · {id_}' if m["nombre"]!=id_ else id_) for m in mach if m["id_maquina"] == id_))
-    if mid is None:
-        st.caption('Selecciona una incubadora disponible para preparar la carga.'); return
+    if isinstance(route,(tuple,list)) and len(route)==2 and route[0]==plant:
+        mid=route[1]
+        if mid not in machine_ids:
+            st.warning('La incubadora seleccionada ya no está disponible. Vuelve al panel para elegir otra.')
+            return
+        a.markdown(f'<div class="sl-machine-context"><small>Incubadora seleccionada</small><b>{html.escape(mid)}</b></div>',unsafe_allow_html=True)
+    else:
+        if requested and requested[0] == plant:
+            st.session_state[machine_key] = requested[1] if requested[1] in machine_ids else None
+        if machine_key not in st.session_state or st.session_state[machine_key] not in machine_ids:
+            st.session_state[machine_key] = None
+        mid = a.selectbox("Incubadora *", machine_ids, index=None,
+            key=machine_key, placeholder='Selecciona una incubadora',
+            format_func=lambda id_: next((f'{m["nombre"]} · {id_}' if m["nombre"]!=id_ else id_) for m in mach if m["id_maquina"] == id_))
+        if mid is None:
+            st.caption('Selecciona una incubadora disponible para preparar la carga.'); return
     fecha = b.date_input("Fecha de carga", value=now().date(), max_value=now().date(), format="DD/MM/YYYY", key="load_date")
     doc = c.text_input("Orden / documento de carga *", key="load_doc")
     st.caption('Elige los huevos y revisa la carga antes de confirmar.')
@@ -3436,7 +3461,9 @@ def operation_operator(key):
 def clear_admin(): st.session_state['admin_view']=''
 
 
-def set_admin(view): st.session_state['admin_view']=view
+def set_admin(view):
+    st.session_state.pop('one_manual_route15',None)
+    st.session_state['admin_view']=view
 
 
 def go_page(page, sub=None):
@@ -3451,6 +3478,11 @@ def go_page(page, sub=None):
         page,sub=('Confirmar','Importar Excel') if sub=='Importar Excel' else ('Confirmar','Confirmar programación') if sub=='Confirmar carga' else ('Consultar','Reporte final')
     elif page=='Movimientos':
         set_admin('Movimientos de inventario'); return
+    if (page,sub)!=('Confirmar','Carga manual'):
+        st.session_state.pop('one_manual_route15',None)
+        st.session_state.pop('inc_open_load',None)
+    else:
+        st.session_state.setdefault('one_manual_route15',True)
     st.session_state['main_nav53']=page
     if page=='Importar': st.session_state['import_kind53']='Stock HI'
     if page=='Confirmar':
@@ -3547,8 +3579,10 @@ def incubation_open_load(plant, mid):
     st.session_state['pl_load']=plant
     st.session_state['inc_cycle_plant']=plant
     st.session_state['inc_return_plant12']=plant
-    st.session_state['inc_open_load']=(plant,mid)
     go_page('Confirmar','Carga manual')
+    # Este contexto no pertenece a un widget y sobrevive a cada rerun.
+    st.session_state['one_manual_route15']=(plant,mid)
+    st.session_state['inc_open_load']=(plant,mid)
 
 
 def show_machine_availability(data, scope):
@@ -3660,7 +3694,12 @@ def show_incubation_detail(data,plant,mid,state):
 
 def normalize_load_navigation(data,scope):
     """Compatibilidad con sesiones anteriores y elección del flujo inicial."""
+    if st.session_state.get('main_nav53')=='Confirmar' and not st.session_state.get('admin_view') and st.session_state.get('one_manual_route15'):
+        st.session_state['smart_load_view']='Carga manual'
+        return 'Carga manual'
     view=st.session_state.setdefault('smart_load_view','Incubadoras')
+    if view=='Carga manual':
+        st.session_state['one_manual_route15']=True
     if view in ('Importar Excel','Importar programación','Confirmar programación','Confirmar carga'):
         st.session_state['smart_plan_mode13']='Importar' if view in ('Importar Excel','Importar programación') else 'Seguimiento'
         view='Programación'
@@ -3676,13 +3715,16 @@ def normalize_load_navigation(data,scope):
 
 
 def sync_load_tab():
-    view=st.session_state['smart_load_tab13']
-    st.session_state['smart_load_view']=view
-    if view=='Programación':
-        st.session_state['smart_plan_mode13']='Seguimiento'
+    # Compatibilidad: una notificación tardía del radio antiguo no puede cerrar una carga.
+    if st.session_state.get('one_manual_route15'):
+        return
+    view=st.session_state.get('smart_load_tab13')
+    if view in ('Programación','Incubadoras'):
+        go_page('Confirmar',view)
 
 
 def set_plan_mode13(mode):
+    st.session_state.pop('one_manual_route15',None)
     st.session_state['smart_load_view']='Programación'
     st.session_state['smart_plan_mode13']=mode
 
@@ -3694,10 +3736,12 @@ def show_confirm53(data,scope):
         show_loads(data,scope)
         return
     header('Cargas de incubación','Gestiona la programación y registra las cargas de tus incubadoras.')
-    tabs=['Programación','Incubadoras']
-    if st.session_state.get('smart_load_tab13')!=view:
-        st.session_state['smart_load_tab13']=view
-    view=st.radio('Operación de carga',tabs,horizontal=True,key='smart_load_tab13',on_change=sync_load_tab,label_visibility='collapsed')
+    # Botones explícitos: ninguna actualización de un input puede disparar un cambio de pestaña.
+    with st.container(**({'key':'one_load_tabs15'} if 'key' in inspect.signature(st.container).parameters else {})):
+        tabs=st.columns(2,gap='small')
+        for col,label in zip(tabs,('Programación','Incubadoras')):
+            col.button(label,key='one_tab15_'+label,type='primary' if view==label else 'secondary',
+                on_click=go_page,args=('Confirmar',label),use_container_width=True)
     if view=='Incubadoras':
         show_machine_availability(data,scope)
         return
@@ -4093,7 +4137,7 @@ def guide_cancel_intro():
 
 def guide_start():
     # Se preserva el contexto real, pero se descartan los borradores (aviso previo).
-    keep = {k:st.session_state[k] for k in ("global_plant","operador","main_nav53","admin_view","import_kind53","consult_kind53","quality_index_session","smart_load_view","smart_plan_mode13") if k in st.session_state}
+    keep = {k:st.session_state[k] for k in ("global_plant","operador","main_nav53","admin_view","import_kind53","consult_kind53","quality_index_session","smart_load_view","smart_plan_mode13","one_manual_route15") if k in st.session_state}
     for k in list(st.session_state.keys()):
         del st.session_state[k]
     st.session_state.update({"practice_active":True,"practice_restore":keep,
