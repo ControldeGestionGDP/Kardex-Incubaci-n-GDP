@@ -606,11 +606,50 @@ def validate_deltas(data, new_rows):
                 raise ValueError(f"El saldo de la partida {rid[-8:]} sería negativo al {day}.")
 
 
+def mobile_device():
+    """Detecta teléfonos/tabletas por el navegador, sin persistir sus datos.
+    Si Streamlit no expone cabeceras, conserva la interfaz nativa adaptable.
+    """
+    try:
+        headers = st.context.headers
+        ua = txt(headers.get("User-Agent", ""))
+        hint = txt(headers.get("Sec-CH-UA-Mobile", ""))
+        return hint == "?1" or bool(re.search(r"Android|iPhone|iPad|iPod|Mobile|IEMobile", ua, re.I))
+    except (AttributeError, RuntimeError, TypeError):
+        return False
+
+
+def mobile_chosen_lines(opts, plant, wh, code):
+    """Entrada táctil alternativa a la cuadrícula editable; devuelve las mismas líneas."""
+    lookup = {r["id_partida"]: r for r in opts}
+    context = (plant, wh, tuple((r["id_partida"], r["saldo"]) for r in opts),
+               st.session_state.get("editor_version", 0))
+    selected = st.multiselect("Selecciona las partidas a utilizar", list(lookup),
+        format_func=lambda rid: label_partida(lookup[rid]),
+        key=confirm_key(f"touch_parts_{code}", *context))
+    lines = []
+    for rid in selected:
+        r = lookup[rid]
+        with st.container(border=True):
+            st.markdown(f"**Lote {html.escape(txt(r['lote']))}** · {html.escape(txt(r['tipo_hi']))}")
+            st.caption(f"Postura: {r['fecha_postura'][:16]} · Disponible: {fmt(r['saldo'])} HI")
+            if r.get("ubicacion"):
+                st.caption("Ubicación: " + txt(r['ubicacion']))
+            qty = st.number_input("Cantidad a utilizar (HI)", min_value=0,
+                max_value=int(r['saldo']), value=0, step=1,
+                key=confirm_key(f"touch_qty_{code}", *context, rid))
+            if qty > 0:
+                lines.append({"id_partida": rid, "cantidad": int(qty), "disponible": r['saldo']})
+    return lines
+
+
 def chosen_lines(data, plant, wh, code):
     opts = asof_options(data, plant, wh, now().date())
     if not opts:
         st.info("No hay partidas con existencias disponibles en este almacén.")
         return []
+    if mobile_device():
+        return mobile_chosen_lines(opts, plant, wh, code)
     table = pd.DataFrame([{"Partida ID": r["id_partida"], "Lote": r["lote"], "Clase": r["tipo_hi"],
                            "Postura": r["fecha_postura"][:16], "Ubicación": r["ubicacion"],
                            "Disponible": r["saldo"], "A utilizar": 0} for r in opts])
@@ -667,7 +706,7 @@ def commit_consumption(kind, code, lines, plant, wh, date_op, document, operator
 
 
 # -------------------- Estilos, navegación y componentes --------------------
-st.set_page_config(page_title="IncubaTrack Regional | Don Pollo", page_icon="🥚", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="IncubaTrack Regional | Don Pollo", page_icon="🥚", layout="wide", initial_sidebar_state="auto")
 st.markdown("""
 <style>
 :root {
@@ -936,6 +975,90 @@ button:focus-visible, input:focus-visible, [role="combobox"]:focus-visible {outl
  [data-testid="stMain"] [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .quick-action) {gap:14px!important;}
  [data-testid="stMain"] [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .quick-action) > [data-testid="stColumn"] {flex:1 1 100%!important;width:100%!important;}
 }
+
+
+/* Compatibilidad móvil: no altera la presentación de escritorio. */
+@media (max-width: 900px) {
+  [data-testid="stMain"] .block-container,
+  [data-testid="stMainBlockContainer"] {
+    padding: max(4.65rem, calc(env(safe-area-inset-top, 0px) + 3.8rem)) max(16px, env(safe-area-inset-right, 0px)) max(28px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px)) !important;
+    width: 100%; box-sizing: border-box; min-width: 0;
+  }
+  [data-testid="stMain"] [data-testid="stVerticalBlock"],
+  [data-testid="stMain"] [data-testid="stElementContainer"],
+  [data-testid="stMain"] [data-testid="stColumn"] {min-width:0;max-width:100%;}
+  [data-testid="stMain"] [data-testid="stHorizontalBlock"] {flex-wrap:wrap!important;gap:14px!important;}
+  [data-testid="stMain"] [data-testid="stHorizontalBlock"] > [data-testid="stColumn"],
+  [data-testid="stMain"] [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .quick-action) > [data-testid="stColumn"] {width:100%!important;flex:1 1 100%!important;min-width:0!important;}
+  [data-testid="stMain"] [data-testid="stColumn"] > [data-testid="stVerticalBlock"] {height:auto;}
+  [data-testid="stSidebar"] {max-width:calc(100vw - 32px)!important;}
+  [data-testid="stSidebar"] [data-testid="stSidebarUserContent"] {padding-bottom:calc(1.5rem + env(safe-area-inset-bottom, 0px));}
+  [data-testid="stSidebar"] button, [data-testid="stMain"] button {min-height:44px;}
+  [data-testid="stMain"] .stButton button,
+  [data-testid="stMain"] .stFormSubmitButton button,
+  [data-testid="stMain"] .stDownloadButton button {width:100%;white-space:normal;line-height:1.35;padding:.65rem .85rem;}
+  [data-testid="stMain"] [data-testid="stButton"],
+  [data-testid="stMain"] [data-testid="stDownloadButton"],
+  [data-testid="stMain"] [data-testid="stFormSubmitButton"] {width:100%;max-width:100%;}
+  [data-testid="stMain"] input, [data-testid="stMain"] textarea,
+  [data-testid="stSidebar"] input, [data-testid="stSidebar"] textarea,
+  [data-baseweb="select"] input {font-size:16px!important;}
+  [data-testid="stMain"] [data-baseweb="select"] > div,
+  [data-testid="stMain"] [data-baseweb="input"],
+  [data-testid="stSidebar"] [data-baseweb="select"] > div,
+  [data-testid="stSidebar"] [data-baseweb="input"] {min-height:44px;}
+  [data-testid="stMain"] [data-testid="stRadio"] [role="radiogroup"] label,
+  [data-testid="stMain"] [data-testid="stCheckbox"] label {min-height:44px;white-space:normal;}
+  [data-testid="stMain"] [data-testid="stRadio"] [role="radiogroup"] {gap:8px;}
+  [data-testid="stMain"] [data-baseweb="tab-list"] {flex-wrap:nowrap!important;overflow-x:auto;gap:4px;max-width:100%;}
+  [data-testid="stMain"] [data-baseweb="tab"] {flex:0 0 auto;min-height:44px;white-space:nowrap;}
+  [data-testid="stMain"] [data-testid="stFileUploaderDropzone"] {display:flex;flex-direction:column;align-items:stretch;gap:12px;padding:15px;min-width:0;}
+  [data-testid="stFileUploaderDropzone"] button {width:100%;min-height:44px;}
+  [data-testid="stFileUploaderDropzoneInstructions"] {min-width:0;overflow-wrap:anywhere;}
+  [data-testid="stFileUploaderFileName"] {white-space:normal;overflow-wrap:anywhere;}
+  [data-testid="stMain"] [data-testid="stDataFrame"],
+  [data-testid="stMain"] [data-testid="stDataEditor"] {max-width:100%;min-width:0;}
+  [data-testid="stMain"] [data-testid="stAlert"] {overflow-wrap:anywhere;}
+  .top-context {padding:6px 0 12px;gap:5px;margin-bottom:0;}
+  .top-context .context-sync {font-size:.71rem;}
+  .home-heading {padding:4px 0 6px;}
+  .home-heading h1,.hero h1 {font-size:clamp(1.6rem,5.5vw,2rem);overflow-wrap:anywhere;}
+  .home-grid {grid-template-columns:minmax(0,1fr);gap:14px;}
+  .home-grid > .kpi-tile,.home-grid > .activity-panel,.home-grid > .region-panel {grid-column:1;min-width:0;min-height:0;height:auto;padding:18px;}
+  .home-grid .kpi-top {min-height:36px;margin-bottom:9px;}
+  .home-grid .activity-panel,.home-grid .region-panel {min-height:150px;}
+  .home-grid .activity-head {gap:9px;}
+  .home-grid .activity-title {overflow-wrap:anywhere;}
+  .home-grid .region-row {grid-template-columns:minmax(64px,1fr) minmax(18px,1.5fr) minmax(54px,auto);gap:8px;}
+  [data-testid="stMain"] .quick-action {min-height:0;}
+  [data-testid="stMain"] [data-testid="stColumn"]:has(.quick-action) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .quick-action) {height:auto;gap:12px;}
+  .section-line {gap:4px;}
+  .report-total {gap:8px;padding:12px;}
+  .empty-state {align-items:flex-start;gap:12px;padding:15px;}
+  .empty-state > div:last-child,.file-intro > div,.quick-action > div {min-width:0;overflow-wrap:anywhere;}
+  .file-intro {padding:10px 0 4px;}
+  .import-steps {flex-wrap:nowrap;gap:5px;padding:12px 8px;}
+  .import-step {flex-direction:column;gap:4px;font-size:.74rem;white-space:nowrap;}
+  .import-connector {min-width:4px;align-self:flex-start;margin-top:13px;}
+  .institutional-footer {font-size:.75rem;padding:17px 0 7px;overflow-wrap:anywhere;}
+}
+@media (max-width: 360px) {
+  [data-testid="stMain"] .block-container,[data-testid="stMainBlockContainer"] {padding-left:12px!important;padding-right:12px!important;}
+  .home-grid > .kpi-tile,.home-grid > .activity-panel,.home-grid > .region-panel {padding:14px;}
+  .home-grid .activity-value {font-size:1.2rem;}
+  .import-step {font-size:.69rem;}
+}
+@media (hover: none) and (pointer: coarse) {
+  .kpi-tile:hover {transform:none;}
+}
+/* Reporte táctil: las mismas seis columnas, con scroll propio y encabezado fijo. */
+.touch-report {max-width:100%;overflow:auto;max-height:65dvh;border:1px solid var(--dp-line);border-radius:11px;overscroll-behavior-inline:contain;}
+.touch-report table {border-collapse:separate;border-spacing:0;width:100%;min-width:610px;font-size:.86rem;font-variant-numeric:tabular-nums;}
+.touch-report th,.touch-report td {padding:12px 10px;white-space:nowrap;border-bottom:1px solid var(--dp-line);text-align:right;background:#fff;color:var(--dp-blue);}
+.touch-report th {position:sticky;top:0;z-index:2;background:#094780;color:#fff;font-weight:650;}
+.touch-report td:first-child,.touch-report th:first-child {position:sticky;left:0;text-align:left;box-shadow:1px 0 0 var(--dp-line);}
+.touch-report td:first-child {z-index:1;}
+.touch-report th:first-child {z-index:3;}
 
 </style>""", unsafe_allow_html=True)
 
@@ -2220,6 +2343,19 @@ def final_load_rows(data, plant, day, mode):
     return table
 
 
+def mobile_final_table(table):
+    """Tabla de lectura táctil, sin cambiar los datos, columnas ni exportación."""
+    heads = ''.join(f'<th scope="col">{html.escape(c)}</th>' for c in table.columns)
+    rows = []
+    for lot, age, posture, days, qty, boxes in table.itertuples(index=False, name=None):
+        values = (txt(lot), '' if pd.isna(age) else str(int(age)),
+                  posture.strftime('%d/%m/%Y'), str(int(days)), fmt(qty), f'{boxes:,.2f}')
+        rows.append('<tr>' + ''.join(f'<td>{html.escape(v)}</td>' for v in values) + '</tr>')
+    st.caption('Desliza la tabla hacia los lados para consultar las seis columnas.')
+    st.markdown('<div class="touch-report" role="region" aria-label="Reporte de carga HI" tabindex="0"><table><thead><tr>'
+                + heads + '</tr></thead><tbody>' + ''.join(rows) + '</tbody></table></div>', unsafe_allow_html=True)
+
+
 def show_final_load(data,scope):
     a,b,c=st.columns([1,1,1.1])
     plant=scope if scope!='REG' else a.selectbox('Planta del reporte',['PUC','TAR','LOR'],format_func=lambda p:PLANTAS[p],key='final_plant')
@@ -2238,13 +2374,16 @@ def show_final_load(data,scope):
     try: table=final_load_rows(data,plant,day,mode)
     except ValueError as exc: friendly_error(exc); return
     if table.empty: st.info('Sin registros para la fecha elegida.'); return
-    st.dataframe(table,hide_index=True,use_container_width=True,height=min(620, max(170,38+len(table)*35)),column_config={
-        'Lote':st.column_config.TextColumn('Lote'),
-        'Edad':st.column_config.NumberColumn('Edad',format='%d'),
-        'F. postura':st.column_config.DateColumn('F. postura',format='DD/MM/YYYY'),
-        'Días alm.':st.column_config.NumberColumn('Días alm.',format='%d'),
-        'Carga HI':st.column_config.NumberColumn('Carga HI',format='%d'),
-        'Cantidad de cajas':st.column_config.NumberColumn('Cantidad de cajas',format='%.2f')})
+    if mobile_device():
+        mobile_final_table(table)
+    else:
+        st.dataframe(table,hide_index=True,use_container_width=True,height=min(620, max(170,38+len(table)*35)),column_config={
+            'Lote':st.column_config.TextColumn('Lote'),
+            'Edad':st.column_config.NumberColumn('Edad',format='%d'),
+            'F. postura':st.column_config.DateColumn('F. postura',format='DD/MM/YYYY'),
+            'Días alm.':st.column_config.NumberColumn('Días alm.',format='%d'),
+            'Carga HI':st.column_config.NumberColumn('Carga HI',format='%d'),
+            'Cantidad de cajas':st.column_config.NumberColumn('Cantidad de cajas',format='%.2f')})
     st.markdown(f'<div class="report-total"><span>TOTAL</span><strong>{fmt(table["Carga HI"].sum())} HI</strong><strong>{table["Cantidad de cajas"].sum():,.2f} cajas</strong></div>',unsafe_allow_html=True)
     st.caption('Edad en semanas · Días de almacenamiento = fecha de carga − fecha de postura · 1 caja = 360 HI. Una edad vacía indica que no está registrada.')
     export=table.copy(); export['F. postura']=export['F. postura'].map(lambda d:d.strftime('%d/%m/%Y'))
