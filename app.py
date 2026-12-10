@@ -1,4 +1,4 @@
-"""IncubaTrack Regional 5.3 | Don Pollo
+"""IncubaTrack Regional 5.4 | Don Pollo
 
 Streamlit + un Google Sheets para Tarapoto, Pucacaca y Loreto.
 No utiliza SQL. No sobrescribe hojas antiguas: crea cuatro hojas IT5_*.
@@ -669,98 +669,109 @@ def commit_consumption(kind, code, lines, plant, wh, date_op, document, operator
 st.set_page_config(page_title="IncubaTrack Regional | Don Pollo", page_icon="🥚", layout="wide", initial_sidebar_state="expanded")
 st.markdown("""
 <style>
-:root {--dp-blue:#094780;--dp-orange:#ed701b;--dp-bg:#f6f6f6;--dp-ink:#172b41;--dp-muted:#53677d;--dp-line:#dce3ea;}
+:root {
+ --dp-blue:#094780; --dp-orange:#ed701b; --dp-bg:#f6f6f6; --dp-white:#fff;
+ --dp-ink:#243343; --dp-muted:#566575; --dp-line:#e0e4e8; --dp-soft:#edf2f6;
+ --dp-radius:12px;
+}
 [data-testid="stAppViewContainer"], [data-testid="stMain"] {background:var(--dp-bg);color:var(--dp-ink);color-scheme:light;}
-[data-testid="stHeader"] {background:rgba(246,246,246,.97);}
-.block-container {max-width:1440px;padding:2.7rem 2.2rem 2.3rem;}
-[data-testid="stSidebar"] {background:#094780;border-right:0;}
-[data-testid="stSidebar"] [data-testid="stSidebarContent"] {padding-top:.75rem;}
+[data-testid="stHeader"] {background:rgba(246,246,246,.96);}
+.block-container {max-width:1320px;padding:2.4rem 2.6rem 2rem;}
+[data-testid="stMain"] [data-testid="stVerticalBlock"] {gap:.85rem;}
+[data-testid="stSidebar"] {background:#fbfbfc;border-right:1px solid var(--dp-line);color:var(--dp-ink);color-scheme:light;}
+[data-testid="stSidebar"] [data-testid="stSidebarUserContent"] {padding-top:.65rem;padding-bottom:1rem;}
+[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {gap:.45rem;}
 [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p,
-[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p,
-[data-testid="stSidebar"] [data-testid="stCaptionContainer"] {color:#e6eff7;}
-[data-testid="stSidebar"] [role="radiogroup"] {gap:4px;}
-[data-testid="stSidebar"] [role="radiogroup"] label {padding:11px 12px;border-radius:9px;width:100%;border-left:3px solid transparent;}
-[data-testid="stSidebar"] [role="radiogroup"] label:hover {background:#ffffff15;}
-[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) {background:#ffffff20;border-left-color:#ed701b;}
-[data-testid="stSidebar"] [role="radiogroup"] label p {color:white;font-weight:650;font-size:.96rem;}
-[data-testid="stSidebar"] [data-testid="stRadio"] [role="radiogroup"] label > div:first-child {flex-shrink:0;}
-[data-testid="stSidebar"] [data-baseweb="select"] > div, [data-testid="stSidebar"] input {background:white;color:#172b41;}
-[data-testid="stSidebar"] [data-baseweb="select"] span {color:#172b41;}
-[data-testid="stSidebar"] details {background:#ffffff0b;border-color:#ffffff28;color:white;}
-[data-testid="stSidebar"] summary p {color:white;}
-[data-testid="stSidebar"] summary svg {color:white;}
-[data-testid="stSidebar"] .stButton button {background:#ffffff10;color:white;border:1px solid #ffffff35;}
-[data-testid="stSidebar"] .stButton button p {color:white;}
-[data-testid="stSidebar"] .stButton button:hover {background:#ffffff23;border-color:#ffffff7a;}
-[data-testid="stSidebar"] hr {border-color:#ffffff26;}
-.brand {padding:8px 0 20px;display:flex;align-items:center;gap:12px;}
-.brand-mark {width:44px;height:44px;border-radius:13px;background:#ed701b;display:grid;place-items:center;flex:none;}
-.brand-mark svg {width:27px;height:27px;}
-.brand-name {font-size:1.35rem;letter-spacing:-.04em;font-weight:800;color:#fff;line-height:1.1;}
-.brand-sub {font-size:.63rem;letter-spacing:.10em;color:#d3e3f1;margin-top:5px;}
-.side-label {font-size:.67rem;font-weight:700;letter-spacing:.12em;color:#c2d8ec;margin:10px 0 5px;}
-.top-context {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:0 0 10px;border-bottom:1px solid #dce3ea;margin-bottom:4px;}
-.top-context .context-name {color:#094780;font-size:.79rem;font-weight:750;letter-spacing:.03em;}
-.top-context .context-sync {font-size:.76rem;color:#53677d;display:flex;align-items:center;gap:7px;}
-.sync-dot {width:8px;height:8px;border-radius:50%;background:#258151;display:inline-block;}
-.hero {padding:8px 0 8px;margin:0;}
-.hero h1 {margin:0;color:#094780;font-size:clamp(1.55rem,2.4vw,2.1rem);font-weight:800;letter-spacing:-.042em;line-height:1.2;}
-.hero p {margin:6px 0 0;color:#53677d;font-size:.94rem;line-height:1.5;}
-[data-testid="stMetric"] {background:white;border:1px solid #dce3ea;border-radius:14px;padding:17px 18px;min-height:116px;box-shadow:0 2px 5px #09478005;}
-[data-testid="stMetricLabel"] p {color:#53677d;font-size:.83rem;font-weight:650;}
-[data-testid="stMetricValue"] {color:#094780;font-weight:760;letter-spacing:-.045em;font-variant-numeric:tabular-nums;}
-[data-testid="stMetricValue"] > div {font-size:clamp(1.65rem,2.5vw,2.35rem);}
-.stButton button,.stFormSubmitButton button,.stDownloadButton button {border-radius:9px;min-height:2.75rem;font-weight:650;transition:background .12s,border-color .12s;}
-[data-testid="stMain"] button[kind="primary"] {background:#ed701b;border:1px solid #ed701b;color:#17202a;}
-[data-testid="stMain"] button[kind="primary"]:hover {background:#f1843b;border-color:#c65a10;color:#17202a;}
-[data-testid="stMain"] button[kind="primary"]:disabled {background:#e8e9eb;color:#687481;border-color:#dce3ea;}
-[data-testid="stMain"] button[kind="secondary"], [data-testid="stMain"] [data-testid="stDownloadButton"] button {background:#fff;border-color:#cdd9e5;color:#094780;}
-[data-testid="stMain"] button[kind="secondary"]:hover {background:#f1f6fb;border-color:#094780;}
-button:focus-visible, input:focus-visible, [role="combobox"]:focus-visible {outline:3px solid #ed701b!important;outline-offset:2px;}
-[data-testid="stMain"] [role="radiogroup"] {gap:6px;flex-wrap:wrap;}
-[data-testid="stMain"] [role="radiogroup"] label {background:white;border:1px solid #dce3ea;border-radius:8px;padding:8px 12px;min-height:42px;}
-[data-testid="stMain"] [role="radiogroup"] label:has(input:checked) {background:#e8f0f8;border-color:#094780;}
-[data-testid="stMain"] [role="radiogroup"] label:has(input:checked) p {color:#094780;font-weight:700;}
-[data-testid="stDataFrame"] {border:1px solid #dce3ea;border-radius:12px;overflow:hidden;}
-[data-testid="stFileUploaderDropzone"] {background:#fff;border:1px dashed #8ca9c4;border-radius:12px;padding:20px;}
-[data-testid="stMain"] h2,[data-testid="stMain"] h3 {color:#094780;letter-spacing:-.025em;}
-[data-testid="stMain"] [data-testid="stWidgetLabel"] p {font-weight:600;color:#172b41;}
-[data-testid="stMain"] [data-baseweb="tab-list"] {gap:10px;flex-wrap:wrap;}
-[data-testid="stMain"] [data-baseweb="tab"] {font-weight:650;}
-[data-testid="stMain"] [data-baseweb="tab-highlight"] {background:#ed701b;}
-[data-testid="stAlert"] {border-radius:10px;}
-[data-testid="stExpander"] details {border-radius:10px;border-color:#dce3ea;}
-.empty-state {border:1px dashed #bccbd9;border-radius:14px;background:#fff;padding:30px 22px;text-align:center;margin:8px 0;}
-.empty-icon {width:36px;height:36px;border-radius:12px;margin:0 auto 12px;background:#e8f0f8;display:grid;place-items:center;color:#094780;font-size:1.2rem;}
-.empty-state strong {color:#094780;font-size:1.06rem;}
-.empty-state p {color:#53677d;font-size:.88rem;margin:7px 0 0;}
-.report-total {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:#094780;color:#fff;border-radius:9px;padding:13px 17px;font-variant-numeric:tabular-nums;}
-.report-total span {font-size:.74rem;letter-spacing:.08em;font-weight:700;}
-.workflow-label {font-size:.73rem;color:#53677d;letter-spacing:.08em;font-weight:700;text-transform:uppercase;margin:8px 0 2px;}
-@media(max-width:760px){.block-container{padding:2.5rem 1rem 1.5rem}.hero h1{font-size:1.6rem}[data-testid="stMetric"]{min-height:90px;padding:12px}.report-total{padding:10px}.top-context{gap:6px}}
+[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p {color:var(--dp-ink);font-size:.84rem;}
+[data-testid="stSidebar"] [data-testid="stCaptionContainer"] {color:var(--dp-muted);}
+[data-testid="stSidebar"] [data-baseweb="select"] > div, [data-testid="stSidebar"] input {background:#fff;color:var(--dp-ink);}
+[data-testid="stSidebar"] [data-baseweb="select"] span {color:var(--dp-ink);}
+[data-testid="stSidebar"] details {background:transparent;border-color:var(--dp-line);color:var(--dp-muted);}
+[data-testid="stSidebar"] summary svg {color:var(--dp-muted);}
+[data-testid="stSidebar"] .stButton button {min-height:2.42rem;background:transparent;color:var(--dp-muted);border:1px solid transparent;border-radius:8px;justify-content:flex-start;text-align:left;padding:.45rem .8rem;font-weight:550;box-shadow:none;}
+[data-testid="stSidebar"] .stButton button p {font-size:.89rem;font-weight:550;color:inherit;}
+[data-testid="stSidebar"] .stButton button:hover {background:#f0f2f4;color:var(--dp-blue);border-color:transparent;}
+[data-testid="stSidebar"] .stButton button:is([kind="primary"],[data-testid="stBaseButton-primary"]) {background:#eaf0f6;color:var(--dp-blue);border:1px solid #e3eaf0;box-shadow:inset 2px 0 0 var(--dp-orange);}
+[data-testid="stSidebar"] .stButton button:is([kind="primary"],[data-testid="stBaseButton-primary"]) p {font-weight:650;}
+[data-testid="stSidebar"] hr {border-color:var(--dp-line);margin:.65rem 0;}
+.brand {padding:4px 0 17px;display:flex;align-items:center;gap:11px;}
+.brand-mark {width:37px;height:37px;border-radius:10px;background:#edf2f6;border:1px solid #e2e8ee;display:grid;place-items:center;flex:none;}
+.brand-mark svg {width:24px;height:24px;}
+.brand-name {font-size:1.25rem;letter-spacing:-.035em;font-weight:720;color:var(--dp-ink);line-height:1.1;}
+.brand-sub {font-size:.61rem;letter-spacing:.085em;color:var(--dp-muted);margin-top:5px;font-weight:600;}
+.side-label {font-size:.66rem;font-weight:650;letter-spacing:.105em;color:#637181;margin:8px 0 2px;}
+.top-context {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:0 0 12px;border-bottom:1px solid var(--dp-line);margin-bottom:4px;}
+.top-context .context-name {color:var(--dp-muted);font-size:.75rem;font-weight:650;letter-spacing:.045em;}
+.top-context .context-sync {font-size:.74rem;color:var(--dp-muted);display:flex;align-items:center;gap:7px;}
+.sync-dot {width:7px;height:7px;border-radius:50%;background:#567d69;display:inline-block;}
+.hero {padding:4px 0 2px;margin:0;}
+.hero h1 {margin:0;color:var(--dp-ink);font-size:clamp(1.55rem,2.3vw,2.05rem);font-weight:720;letter-spacing:-.042em;line-height:1.2;}
+.hero p {margin:6px 0 0;color:var(--dp-muted);font-size:.88rem;line-height:1.5;}
+[data-testid="stMetric"] {background:#fff;border:1px solid var(--dp-line);border-radius:var(--dp-radius);padding:16px 18px;min-height:100px;box-shadow:0 2px 4px #24334304;}
+[data-testid="stMetricLabel"] p {color:var(--dp-muted);font-size:.82rem;font-weight:550;}
+[data-testid="stMetricValue"] {color:var(--dp-ink);font-weight:670;letter-spacing:-.045em;font-variant-numeric:tabular-nums;}
+[data-testid="stMetricValue"] > div {font-size:clamp(1.65rem,2.4vw,2.15rem);}
+.stButton button,.stFormSubmitButton button,.stDownloadButton button {border-radius:8px;min-height:2.55rem;font-weight:600;transition:background .12s,border-color .12s;}
+[data-testid="stMain"] button:is([kind="primary"],[data-testid="stBaseButton-primary"]) {background:var(--dp-blue);border:1px solid var(--dp-blue);color:white;}
+[data-testid="stMain"] button:is([kind="primary"],[data-testid="stBaseButton-primary"]):hover:not(:disabled) {background:#073965;border-color:#073965;color:white;}
+[data-testid="stMain"] button:is([kind="primary"],[data-testid="stBaseButton-primary"]):disabled {background:#e9ecef;color:#65717f;border-color:var(--dp-line);}
+[data-testid="stMain"] button:is([kind="secondary"],[data-testid="stBaseButton-secondary"]), [data-testid="stMain"] [data-testid="stDownloadButton"] button {background:#fff;border-color:#d6dde4;color:var(--dp-blue);}
+[data-testid="stMain"] button:is([kind="secondary"],[data-testid="stBaseButton-secondary"]):hover:not(:disabled), [data-testid="stMain"] [data-testid="stDownloadButton"] button:hover {background:#f2f5f8;border-color:#9eb0c1;}
+[data-testid="stMain"] button:disabled {opacity:.72;cursor:not-allowed;}
+button:focus-visible, input:focus-visible, [role="combobox"]:focus-visible {outline:2px solid var(--dp-blue)!important;outline-offset:2px;}
+[data-testid="stMain"] [data-testid="stRadio"] [role="radiogroup"] {gap:6px;flex-wrap:wrap;}
+[data-testid="stMain"] [data-testid="stRadio"] [role="radiogroup"] label {background:#fff;border:1px solid var(--dp-line);border-radius:8px;padding:8px 13px;min-height:40px;}
+[data-testid="stMain"] [data-testid="stRadio"] [role="radiogroup"] label:has(input:checked) {background:#edf2f6;border-color:#a8b9ca;}
+[data-testid="stMain"] [data-testid="stRadio"] [role="radiogroup"] label:has(input:checked) p {color:var(--dp-blue);font-weight:650;}
+/* Keep the native input accessible; soften Streamlit's default red accent. */
+[data-testid="stRadio"] [role="radiogroup"] label:has(input:checked)>div:first-child {background-color:var(--dp-blue);border-color:var(--dp-blue);}
+[data-testid="stCheckbox"] label:has(input:checked)>div:first-child {background-color:var(--dp-blue);border-color:var(--dp-blue);}
+[data-testid="stMain"] [data-baseweb="input"], [data-testid="stMain"] [data-baseweb="select"] > div, [data-testid="stSidebar"] [data-baseweb="input"], [data-testid="stSidebar"] [data-baseweb="select"] > div, [data-testid="stMain"] [data-baseweb="textarea"] {background:#fff;border-color:#d8dee4;border-radius:8px;}
+[data-testid="stDataFrame"] {border:1px solid var(--dp-line);border-radius:10px;overflow:hidden;}
+[data-testid="stFileUploaderDropzone"] {background:#fff;border:1px dashed #a9b5c1;border-radius:10px;padding:16px;min-height:84px;}
+[data-testid="stMain"] h2,[data-testid="stMain"] h3 {color:var(--dp-ink);letter-spacing:-.025em;font-weight:650;}
+[data-testid="stMain"] h2 {font-size:1.32rem;}
+[data-testid="stMain"] h3 {font-size:1.12rem;}
+[data-testid="stMain"] [data-testid="stWidgetLabel"] p {font-weight:550;color:var(--dp-ink);font-size:.84rem;}
+[data-testid="stMain"] [data-testid="stCaptionContainer"] {color:var(--dp-muted);}
+[data-testid="stMain"] [data-baseweb="tab-list"] {gap:12px;flex-wrap:wrap;}
+[data-testid="stMain"] [data-baseweb="tab"] {font-weight:600;color:var(--dp-muted);}
+[data-testid="stMain"] [data-baseweb="tab"][aria-selected="true"] {color:var(--dp-blue);}
+[data-testid="stMain"] [data-baseweb="tab-highlight"] {background:var(--dp-orange);height:2px;}
+[data-testid="stAlert"] {border-radius:9px;}
+[data-testid="stExpander"] details {border-radius:9px;border-color:var(--dp-line);}
+.empty-state {border:1px solid var(--dp-line);border-radius:var(--dp-radius);background:#fff;padding:20px 22px;display:flex;align-items:center;gap:14px;text-align:left;margin:4px 0;}
+.empty-icon {width:34px;height:34px;border-radius:10px;background:#edf2f6;display:grid;place-items:center;color:var(--dp-blue);font-size:1.15rem;flex:none;}
+.empty-state strong {color:var(--dp-ink);font-size:.93rem;font-weight:650;}
+.empty-state p {color:var(--dp-muted);font-size:.83rem;margin:3px 0 0;line-height:1.45;}
+.report-total {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:#fff;color:var(--dp-ink);border:1px solid var(--dp-line);border-left:3px solid var(--dp-orange);border-radius:9px;padding:13px 17px;font-variant-numeric:tabular-nums;}
+.report-total span {font-size:.74rem;letter-spacing:.08em;font-weight:650;color:var(--dp-muted);}
+.report-total strong {color:var(--dp-blue);}
+.workflow-label {font-size:.73rem;color:var(--dp-muted);letter-spacing:.08em;font-weight:650;text-transform:uppercase;margin:8px 0 2px;}
+.flow-step{display:flex;align-items:center;gap:12px;margin:6px 0 2px;padding:10px 0;border-top:1px solid var(--dp-line);}
+.flow-step>span{display:grid;place-items:center;background:var(--dp-soft);color:var(--dp-blue);width:31px;height:31px;border-radius:8px;font-size:.78rem;font-weight:650;flex:none;}
+.flow-step strong{display:block;color:var(--dp-ink);font-size:.95rem;line-height:1.25;}
+.flow-step small{display:block;color:var(--dp-muted);font-size:.81rem;margin-top:3px;}
+[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"]>div, [data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"][style*="border"] {border-radius:var(--dp-radius);border-color:var(--dp-line);background:#fff;}
+.quick-action {display:flex;align-items:center;gap:10px;margin:0 0 4px;}
+.quick-action .qa-icon {width:33px;height:33px;display:grid;place-items:center;flex:none;border-radius:9px;background:var(--dp-soft);color:var(--dp-blue);}
+.quick-action .qa-icon svg {width:18px;height:18px;}
+.quick-action .qa-title {color:var(--dp-ink);font-size:.93rem;font-weight:650;line-height:1.3;}
+.quick-action .qa-caption {color:var(--dp-muted);font-size:.77rem;line-height:1.4;margin-top:3px;}
+@media(max-width:900px){.block-container{padding:2.4rem 1.2rem 1.5rem}.hero h1{font-size:1.65rem}[data-testid="stMetric"]{min-height:88px;padding:12px}.report-total{padding:10px}.top-context{gap:6px}.empty-state{padding:15px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
-.flow-step{display:flex;align-items:center;gap:12px;margin:14px 0 6px;padding:12px 0;border-top:1px solid #dce3ea;}
-.flow-step>span{display:grid;place-items:center;background:#e8f0f8;color:#094780;width:34px;height:34px;border-radius:10px;font-size:.8rem;font-weight:800;flex:none;}
-.flow-step strong{display:block;color:#094780;font-size:1rem;line-height:1.25;}
-.flow-step small{display:block;color:#53677d;font-size:.82rem;margin-top:3px;}
-[data-testid="stMain"] [data-testid="stRadio"] [role="radiogroup"] label{padding:9px 16px;}
-[data-testid="stMain"] [data-testid="stMetric"]{min-height:100px;}
-[data-testid="stMain"] [data-testid="stFileUploaderDropzone"]{background:white;min-height:88px;}
-[data-testid="stSidebar"] [role="radiogroup"] label{min-height:46px;}
-[data-testid="stSidebar"] [data-testid="stSidebarUserContent"]{padding-top:1rem;}
-[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"]>div{border-radius:14px;border-color:#dce3ea;background:#fff;}
 </style>""", unsafe_allow_html=True)
 
 
 def empty_state(title, detail):
-    st.markdown(f'<div class="empty-state"><div class="empty-icon" aria-hidden="true">—</div><strong>{html.escape(title)}</strong><p>{html.escape(detail)}</p></div>',unsafe_allow_html=True)
+    st.markdown(f'<div class="empty-state"><div class="empty-icon" aria-hidden="true">—</div><div><strong>{html.escape(title)}</strong><p>{html.escape(detail)}</p></div></div>',unsafe_allow_html=True)
 
 
 def context_bar(data, scope):
     raw=txt(data.get('_read_at'))
     read_time=parse_dt(raw)
     label=read_time.strftime('%d/%m · %H:%M:%S') if read_time else 'sin hora disponible'
-    st.markdown(f'<div class="top-context"><span class="context-name">INCUBACIÓN / {html.escape(PLANTAS.get(scope,"REGIONAL").upper())}</span><span class="context-sync"><i class="sync-dot" aria-hidden="true"></i>Última lectura: {label} · Lima</span></div>',unsafe_allow_html=True)
+    st.markdown(f'<div class="top-context"><span class="context-name">Incubación / {html.escape(PLANTAS.get(scope,"Regional"))}</span><span class="context-sync"><i class="sync-dot" aria-hidden="true"></i>Última lectura: {label} · Lima</span></div>',unsafe_allow_html=True)
 
 
 def header(title, subtitle):
@@ -2104,9 +2115,19 @@ def show_consult53(data,scope):
     else: show_moves_simple(data,scope,view='Kardex')
 
 
+def quick_action(kind, title, detail):
+    paths={
+        'stock':'<path d="M3 7l9-4 9 4v10l-9 4-9-4V7Z"/><path d="m3 7 9 4 9-4M12 11v10M7.5 5l9 4"/>',
+        'plan':'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18M8 15h2m4 0h2"/>',
+        'confirm':'<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1M8 13l3 3 5-6"/>'}
+    st.markdown(f'<div class="quick-action"><span class="qa-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{paths[kind]}</svg></span><div><div class="qa-title">{html.escape(title)}</div><div class="qa-caption">{html.escape(detail)}</div></div></div>',unsafe_allow_html=True)
+
+
 def show_home_simple(data,scope):
-    header('Inicio','Tu kardex de incubación, en un solo lugar.')
-    day=st.date_input('Fecha de consulta',now().date(),max_value=now().date(),format='DD/MM/YYYY',key='home51_date')
+    left,right=st.columns([2.5,1],gap='medium')
+    with left:
+        header('Resumen de incubación','Inventario y control de cargas.')
+    day=right.date_input('Fecha de consulta',now().date(),max_value=now().date(),format='DD/MM/YYYY',key='home51_date')
     inv=filtered_inventory(data,day,scope)
     plans=[p for p in latest_plans(data,scope) if p['fecha_carga']==day.isoformat()]
     moves=[m for m in data['movimientos'] if (scope=='REG' or m['planta']==scope) and txt(m['fecha_movimiento'])[:10]==day.isoformat()]
@@ -2117,22 +2138,22 @@ def show_home_simple(data,scope):
     if any(r['saldo']<0 for r in inv): st.error('Hay saldos negativos. Revisa Auditoría antes de registrar nuevas operaciones.')
     pending=pending_transfer_lines(data,day,scope)
     if pending: st.warning(f'{fmt(sum(r["pendiente"] for r in pending))} HI en tránsito, pendientes de recepción.')
-    st.subheader('Operaciones rápidas')
+    st.subheader('Operación diaria')
     a,b,c=st.columns(3)
     with a:
         with st.container(border=True):
-            st.markdown('**01 · Stock HI**'); st.caption('Sube el inventario de Incubación.')
-            st.button('Importar stock',type='primary',use_container_width=True,on_click=go_page,args=('Stock HI','Importar Excel'))
+            quick_action('stock','Stock HI','Actualiza el inventario.')
+            st.button('Importar stock',use_container_width=True,on_click=go_page,args=('Stock HI','Importar Excel'))
     with b:
         with st.container(border=True):
-            st.markdown('**02 · Programación**'); st.caption('Sube el archivo de Planeamiento.')
-            st.button('Importar programa',use_container_width=True,on_click=go_page,args=('Cargas','Importar Excel'))
+            quick_action('plan','Programación','Importa el plan de cargas.')
+            st.button('Importar programación',use_container_width=True,on_click=go_page,args=('Cargas','Importar Excel'))
     with c:
         with st.container(border=True):
-            st.markdown('**03 · Carga real**'); st.caption('Confirma y consulta tu reporte.')
+            quick_action('confirm','Carga real','Registra la ejecución.')
             st.button('Confirmar carga',use_container_width=True,on_click=go_page,args=('Cargas','Confirmar carga'))
     if not inv and not plans and not moves:
-        empty_state('Sin actividad en este corte','Si estás iniciando, importa primero tu stock y después la programación. Si ya tienes registros, cambia la fecha de consulta.')
+        empty_state('Sin actividad en la fecha seleccionada','Importa el stock y la programación para comenzar, o selecciona otra fecha.')
         return
     st.subheader('Resumen por planta')
     rows=[]
@@ -2206,9 +2227,12 @@ def main():
     next_view=st.session_state.pop('next_view53',None)
     if next_view: go_page(*next_view)
     with st.sidebar:
-        st.markdown('<div class="brand"><div class="brand-mark"><svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 4c-5 0-10 9-10 16a10 10 0 0 0 20 0c0-7-5-16-10-16Z" stroke="#17202a" stroke-width="2.4"/><path d="m11 20 3 3 7-7" stroke="#17202a" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div><div class="brand-name">IncubaTrack</div><div class="brand-sub">DON POLLO · INCUBACIÓN</div></div></div>',unsafe_allow_html=True)
+        st.markdown('<div class="brand"><div class="brand-mark"><svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 4c-5 0-10 9-10 16a10 10 0 0 0 20 0c0-7-5-16-10-16Z" stroke="#094780" stroke-width="1.8"/><path d="m11 20 3 3 7-7" stroke="#ed701b" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div><div class="brand-name">IncubaTrack</div><div class="brand-sub">DON POLLO · INCUBACIÓN</div></div></div>',unsafe_allow_html=True)
         st.markdown('<div class="side-label">OPERACIONES</div>',unsafe_allow_html=True)
-        st.radio('Navegación', ['Inicio','Importar','Confirmar','Consultar'], key='main_nav53', label_visibility='collapsed',on_change=clear_admin)
+        st.session_state.setdefault('main_nav53','Inicio')
+        for label in ('Inicio','Importar','Confirmar','Consultar'):
+            selected=(st.session_state['main_nav53']==label and not st.session_state.get('admin_view'))
+            st.button(label,key='nav54_'+label,type='primary' if selected else 'secondary',use_container_width=True,on_click=go_page,args=(label,))
         st.divider()
         st.markdown('<div class="side-label">CONTEXTO DE TRABAJO</div>',unsafe_allow_html=True)
         scope=st.selectbox('Planta', ['REG','PUC','TAR','LOR'],format_func=lambda p:'Todas las plantas' if p=='REG' else PLANTAS[p],key='global_plant')
@@ -2218,7 +2242,7 @@ def main():
         with st.expander('Más herramientas',expanded=False):
             for label in ['Movimientos de inventario','Carga manual','Catálogos y reglas','Auditoría','Trazabilidad','Migrar versión 4']:
                 st.button(label,key='admin_'+label,use_container_width=True,on_click=set_admin,args=(label,))
-        st.caption('Control de Gestión · 5.3')
+        st.caption('Control de Gestión · 5.4')
     try:
         with st.spinner('Consultando datos de Incubación…'):
             setup()
@@ -2231,10 +2255,10 @@ def main():
         st.stop()
     context_bar(data,scope)
     if st.session_state.pop('refresh_requested',False):
-        st.toast('Datos actualizados correctamente.',icon='✅')
+        st.toast('Datos actualizados correctamente.')
     if 'notice' in st.session_state:
         notice=st.session_state.pop('notice')
-        st.success(notice,icon='✅')
+        st.success(notice)
         report=st.session_state.pop('notice_report53',None)
         if report:
             st.button('Consultar carga registrada',on_click=open_real_report53,args=report,key='notice53_report')
