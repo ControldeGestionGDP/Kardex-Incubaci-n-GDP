@@ -1269,6 +1269,18 @@ button:focus-visible, input:focus-visible, [role="combobox"]:focus-visible {outl
  .storage-amount {grid-column:2;justify-content:flex-start;text-align:left;max-width:100%;}
 }
 
+/* Rev. 7 — compactar exclusivamente el espacio superior en escritorio.
+   Conservar la reserva para la cabecera nativa y los estilos móviles. */
+@media (min-width:901px) {
+ [data-testid="stMain"] .block-container,[data-testid="stMainBlockContainer"] {
+   padding-top:3.5rem!important;
+ }
+ [data-testid="stSidebar"] [data-testid="stSidebarUserContent"] {
+   padding-top:1.1rem!important;
+ }
+ .top-context {padding:4px 0 10px;margin-bottom:6px;}
+}
+
 </style>""", unsafe_allow_html=True)
 
 
