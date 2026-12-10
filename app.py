@@ -615,6 +615,24 @@ def correction_rows(data, movement_id, qty, doc, operator, reason):
     return moves
 
 
+def receipt_fingerprint(p):
+    return (txt(p.get('planta')), txt(p.get('almacen')), source_id(p.get('lote')),
+            txt(p.get('tipo_hi')), parse_date(p.get('fecha_ingreso')),
+            parse_dt(p.get('fecha_postura')), txt(p.get('documento')).strip().casefold(),
+            number(p.get('cantidad_inicial')))
+
+
+def validate_receipt_duplicates(data, new_parts):
+    if not any(p.get('origen')=='EXTERNO' for p in new_parts): return
+    existing={receipt_fingerprint(p) for p in data['partidas']}
+    for p in new_parts:
+        if p.get('origen')!='EXTERNO': continue
+        key=receipt_fingerprint(p)
+        if key in existing:
+            raise ValueError('Ya existe una recepción idéntica. Revisa lote, postura, cantidad, fecha y guía antes de repetirla.')
+        existing.add(key)
+
+
 def smart_validate_write(data, groups):
     # Revalidar en la sección crítica todas las salidas de inventario, incluso manuales.
     incoming_plans=groups.get('planes',[])
@@ -642,6 +660,7 @@ def smart_validate_write(data, groups):
             key=r['id_linea']; qty=sum(number(r.get(k)) for k in ('cantidad_conforme','cantidad_rechazada','cantidad_faltante'))
             if qty<=0 or qty>pending.get(key,0): raise ValueError('La cantidad pendiente de recepción cambió. Actualiza los datos.')
             pending[key]-=qty
+    validate_receipt_duplicates(data, groups.get('partidas',[]))
     for p in groups.get('partidas',[]):
         if p.get('origen')=='APERTURA STOCK' and any(x['planta']==p['planta'] and x['almacen']==p['almacen'] for x in data['partidas']):
             raise ValueError('El almacén ya tiene apertura o historial. Actualiza y utiliza conciliación.')
@@ -2076,7 +2095,8 @@ def show_inventory(data, scope):
 
 
 def show_receipts(data, scope):
-    header("Registrar recepción de HI", "Ingreso documentado por planta y almacén; los saldos se generan desde el movimiento de entrada.")
+    st.subheader("Registrar recepción de HI")
+    st.caption("Registra únicamente huevos recién recibidos que aún no estén incluidos en el kardex. Las recepciones de transferencias entre plantas se confirman en Transferencia.")
     plant, wh = operation_scope(data, scope, "rec")
     with st.form(confirm_key("form_receipt",plant,wh), clear_on_submit=False):
         c1,c2,c3 = st.columns(3)
@@ -2127,12 +2147,11 @@ def show_receipts(data, scope):
             result(f"Recepción creada: {fmt(qty)} HI del lote {lote} en {PLANTAS[plant]}.")
         except Exception as exc:
             friendly_error(exc)
-    st.divider()
-    st.subheader("Recepciones recientes")
-    rec = [r for r in data["partidas"] if scope == "REG" or r["planta"] == scope]
-    frame([{"Fecha": r["fecha_ingreso"], "Planta": PLANTAS.get(r["planta"],r["planta"]),
-       "Lote": r["lote"], "Clase": r["tipo_hi"], "Cantidad HI":number(r["cantidad_inicial"]),
-       "Guía": r["documento"], "Responsable": r["responsable"]} for r in rec[-50:][::-1]], 310)
+    rec = sorted((r for r in data["partidas"] if r.get("origen")=="EXTERNO" and r["planta"]==plant and r["almacen"]==wh), key=lambda r:(r["fecha_ingreso"],r.get("creado_en","")), reverse=True)
+    with st.expander("Recepciones recientes", expanded=False):
+        frame([{"Fecha": r["fecha_ingreso"], "Planta": PLANTAS.get(r["planta"],r["planta"]),
+           "Lote": r["lote"], "Clase": r["tipo_hi"], "Cantidad HI":number(r["cantidad_inicial"]),
+           "Guía": r["documento"], "Responsable": r["responsable"]} for r in rec[:50]], 310)
 
 
 def show_loads(data, scope):
@@ -3494,7 +3513,7 @@ def go_page(page, sub=None):
     if page=='Importar' and sub=='Programación':
         page,sub='Confirmar','Importar Excel'
     if page=='Stock HI':
-        page,sub=('Importar','Stock HI') if sub=='Importar Excel' else ('Consultar','Stock HI')
+        page,sub=('Importar','Recepción' if sub in ('Recepción','Ingreso') else 'Stock HI') if sub in ('Importar Excel','Recepción','Ingreso','Gestionar') else ('Consultar','Stock HI')
     elif page=='Cargas':
         page,sub=('Confirmar','Importar Excel') if sub=='Importar Excel' else ('Confirmar','Confirmar programación') if sub=='Confirmar carga' else ('Consultar','Reporte final')
     elif page=='Movimientos':
@@ -3505,7 +3524,7 @@ def go_page(page, sub=None):
     else:
         st.session_state.setdefault('one_manual_route15',True)
     st.session_state['main_nav53']=page
-    if page=='Importar': st.session_state['import_kind53']='Stock HI'
+    if page=='Importar': st.session_state['import_kind53']='Recepción' if sub in ('Recepción','Ingreso') else 'Stock HI'
     if page=='Confirmar':
         if sub in ('Importar Excel','Importar programación','Confirmar programación','Confirmar carga','Programación'):
             st.session_state['smart_load_view']='Programación'
@@ -3525,8 +3544,15 @@ def open_real_report53(plant,day):
 
 
 def show_import53(data,scope):
-    header('Stock HI','Sube el Excel de inventario. El sistema verifica los datos antes de guardarlos.')
-    show_stock_import(data,scope)
+    header('Stock HI','Importa el inventario físico o registra una nueva recepción de huevos.')
+    options={'Stock HI':'Importar Excel','Recepción':'Registrar recepción'}
+    if st.session_state.get('import_kind53') not in options:
+        st.session_state['import_kind53']='Stock HI'
+    mode=st.radio('Operación de stock HI',list(options),format_func=options.__getitem__,horizontal=True,key='import_kind53',label_visibility='collapsed')
+    if mode=='Recepción':
+        show_receipts(data,scope)
+    else:
+        show_stock_import(data,scope)
 
 
 def incubation_icon(busy=False):
@@ -3939,8 +3965,8 @@ def show_home_simple(data,scope):
     supports_key='key' in inspect.signature(st.container).parameters
     with a:
         with st.container(border=True,**({'key':'home_card61_stock'} if supports_key else {})):
-            quick_action('stock','Stock HI','Importa o actualiza tus existencias.')
-            st.button('Importar stock',type='primary',key='home_action_stock',use_container_width=True,on_click=go_page,args=('Stock HI','Importar Excel'))
+            quick_action('stock','Stock HI','Importa el inventario o registra recepciones.')
+            st.button('Gestionar stock',type='primary',key='home_action_stock',use_container_width=True,on_click=go_page,args=('Stock HI','Gestionar'))
     with b:
         with st.container(border=True,**({'key':'home_card61_plan'} if supports_key else {})):
             active=[m for m in data['maquinas'] if m.get('activo')=='SI' and scope in ('REG',m['id_planta'])]
@@ -3951,7 +3977,7 @@ def show_home_simple(data,scope):
             st.button('Registrar carga',key='home_action_confirm',use_container_width=True,on_click=go_page,args=('Confirmar','Incubadoras'))
     with c:
         with st.container(border=True,**({'key':'home_card61_moves'} if supports_key else {})):
-            quick_action('moves','Movimientos de inventario','Registra ingresos, transferencias, bajas y ajustes.')
+            quick_action('moves','Movimientos de inventario','Transferencias, bajas y ajustes.')
             st.button('Registrar movimientos',key='home_action_moves',use_container_width=True,on_click=go_page,args=('Movimientos',))
     if plans or loaded:
         mode='Real' if loaded else 'Programado'
@@ -4041,9 +4067,11 @@ def show_load_correction(data, scope):
 
 
 def show_moves_simple(data,scope,view=None):
-    if view is None: view=st.radio('Operación',['Kardex','Ingreso','Transferencia','Baja / ajuste','Conteo físico'],horizontal=True,key='moves_view51',label_visibility='collapsed')
-    if view=='Ingreso': show_receipts(data,scope)
-    elif view=='Transferencia': show_transfers(data,scope)
+    if view is None:
+        options=['Kardex','Transferencia','Baja / ajuste','Conteo físico']
+        if st.session_state.get('moves_view51') not in options: st.session_state['moves_view51']='Kardex'
+        view=st.radio('Operación',options,horizontal=True,key='moves_view51',label_visibility='collapsed')
+    if view=='Transferencia': show_transfers(data,scope)
     elif view=='Baja / ajuste': show_adjustment(data,scope)
     elif view=='Conteo físico': show_count(data,scope)
     else:
@@ -4069,8 +4097,8 @@ GUIDE_STEPS = (
     ("Inicio y contexto", "Inicio", None,
      "Abre el menú lateral (en el celular, pulsa »). En Planta elige tu sede y escribe tu nombre en Responsable. En Inicio, Fecha de consulta cambia el corte; Stock HI es el saldo disponible, Programado es el plan del día y Cargado son las salidas reales.",
      "Localiza Operación diaria. Sus tarjetas son accesos directos a las tareas habituales."),
-    ("Importar stock HI", "Importar", "Stock HI",
-     "Pulsa Selecciona el Excel de stock HI (hoja Stock). Usa el archivo de inventario de tu planta. Si falta la granja, abre Granja de origen · maestro de reproductoras y sube Reproductoras Calidad.",
+    ("Stock HI: inventario y recepción", "Importar", "Stock HI",
+     "En Stock HI elige Importar Excel para abrir o conciliar el inventario físico (hoja Stock). Para nuevos ingresos que aún no estén registrados, elige Registrar recepción y completa lote, postura, cantidad y guía. Si falta la granja al importar, usa el maestro Reproductoras Calidad.",
      "Comprueba la fecha efectiva del corte, las llegadas posteriores y los HI incluidos. En una primera apertura, confirma solo si corresponde al saldo físico. Si ya hay historial, revisa las diferencias: no se suman al stock automáticamente."),
     ("Importar programación", "Importar", "Programación",
      "En Cargas, abre Programación. Si ya existe un plan, pulsa Importar Excel. Elige el archivo de Planeamiento (hoja TD) y revisa fechas, lotes, cantidades e incubadora (columna L).",
@@ -4082,7 +4110,7 @@ GUIDE_STEPS = (
      "En Incubadoras, pulsa Cargar en una máquina disponible. Revisa la planta, almacén, fecha y orden. Ingresa los HI o pulsa Usar todo y después Agregar. En Carga en preparación ajusta o retira partidas. Revisa y confirma. La máquina queda ocupada; desde Incubadoras puedes liberarla cuando termine el ciclo físico.",
      "Utiliza esta opción únicamente para cargas fuera de programación. No repitas una carga ya confirmada desde el Excel."),
     ("Movimientos de inventario", "Movimientos de inventario", None,
-     "En Operación, elige Ingreso, Transferencia, Baja / ajuste o Conteo físico. Kardex permite consultar los registros. Cada movimiento conserva su documento y responsable.",
+     "En Operación, elige Transferencia, Baja / ajuste o Conteo físico. Para un ingreso externo, ve a Stock HI → Registrar recepción. Kardex permite consultar los registros. Cada movimiento conserva su documento y responsable.",
      "Una transferencia sale del origen y queda en tránsito hasta confirmar la llegada en destino. Una baja o ajuste requiere sustento; no se borra el historial."),
     ("Consultar stock y antigüedad", "Consultar", "Stock HI",
      "Elige Fecha de corte y busca por lote o granja. Días alm. se calcula desde la fecha de postura; aumenta conforme avanza la fecha de consulta.",
@@ -4288,7 +4316,7 @@ def guide_on_target(page,sub):
     if page in ("Movimientos de inventario","Catálogos y reglas","Auditoría","Trazabilidad"):
         return admin==page
     if admin or st.session_state.get("main_nav53","Inicio")!=page: return False
-    if page=="Importar": return st.session_state.get("import_kind53","Stock HI")==sub
+    if page=="Importar": return sub=="Stock HI" and st.session_state.get("import_kind53","Stock HI") in ("Stock HI","Recepción")
     if page=="Consultar": return st.session_state.get("consult_kind53","Stock HI")==sub
     return True
 
@@ -4304,7 +4332,7 @@ def guide_follow_route():
 # Controles concretos, con claves de widgets existentes (sin inyección de JS).
 GUIDE_TARGETS=(
     ("global_plant","operador","home_action_stock"),
-    ("stock5_file_","practice_sample_stock","stock5_cut_","stock5_ok_","stock5_save"),
+    ("import_kind53","stock5_file_","practice_sample_stock","stock5_cut_","stock5_ok_","stock5_save","form_receipt_"),
     ("plan13_import","plan5_file_","practice_sample_plan","plan5_days_","plan5_sure_","plan5_save"),
     ("smart_confirm_mode_","smart_bulk_selection_","smart_bulk_save","plan53_day_","plan5_line_","plan5_machine_","plan5_qty_","plan5_real_doc_","plan5_real_sure_","plan5_real_save_"),
     ("inc_tile_","load_date","load_doc","loading_add_","loading_qty_","loading_all_","load_ok_","loading_save"),
@@ -4317,12 +4345,12 @@ GUIDE_TARGETS=(
     ("trace_select",),
 )
 GUIDE_ACTIONS=(
-    "Pulsa Importar stock en Operación diaria para comenzar.",
-    "Pulsa Usar Excel de ejemplo, comprueba el corte y registra el saldo de 10,800 HI.",
+    "Pulsa Gestionar stock en Operación diaria para comenzar.",
+    "En Importar Excel, pulsa Usar Excel de ejemplo, comprueba el corte y registra el saldo de 10,800 HI. Para una recepción adicional, usa Registrar recepción.",
     "Pulsa Usar Excel de ejemplo y guarda la programación de 5,400 HI.",
     "Puedes confirmar una línea o varias. Elige la incubadora, escribe DEMO-001, marca la confirmación y registra la carga.",
     "En Incubadoras, pulsa Cargar en una máquina disponible. Elige una partida y ensaya una carga fuera de programación.",
-    "Selecciona Ingreso, Transferencia, Baja / ajuste o Conteo físico para conocer el formulario.",
+    "Selecciona Transferencia, Baja / ajuste o Conteo físico para conocer el formulario.",
     "Prueba buscar el lote 238. Observa sus días de almacenamiento y el estado Crítico.",
     "Selecciona Real, elige la fecha y revisa las seis columnas del reporte.",
     "Prueba filtrar por CARGA y busca un lote de ejemplo.",
@@ -4479,7 +4507,7 @@ def main():
             elif admin=='Auditoría': show_audit(data,scope)
             elif admin=='Trazabilidad': show_trace(data,scope)
             elif admin=='Movimientos de inventario':
-                header('Movimientos de inventario','Recepciones, transferencias, bajas y conciliación.')
+                header('Movimientos de inventario','Transferencias entre plantas, bajas y conciliación.')
                 show_moves_simple(data,scope)
             elif admin=='Carga manual': show_loads(data,scope)
         else:
