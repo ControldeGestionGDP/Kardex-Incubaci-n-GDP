@@ -1219,9 +1219,15 @@ button:focus-visible, input:focus-visible, [role="combobox"]:focus-visible {outl
 .home-grid .activity-value {flex:none;font-size:1.45rem;}
 .home-grid .activity-track {margin-top:12px;}
 .home-grid .region-panel {display:flex;flex-direction:column;}
+.panel-section-head{display:flex;align-items:flex-start;gap:12px;min-height:40px;}
+.panel-section-icon{width:38px;height:38px;border-radius:12px;background:var(--dp-soft);display:grid;place-items:center;flex:none;color:var(--dp-blue);}
+.panel-section-icon svg{width:21px;height:21px;}
+.panel-section-copy{min-width:0;flex:1 1 0;}
+.panel-section-copy h3{line-height:1.35;min-height:24px;margin:0!important;}
+.panel-section-copy .region-caption{margin:3px 0 0;}
 .home-grid .region-panel h3 {line-height:1.35;min-height:24px;}
 .home-grid .region-panel .region-caption {margin:4px 0 12px;}
-.home-grid .region-rows {display:flex;flex-direction:column;justify-content:space-between;flex:1;gap:12px;}
+.home-grid .region-rows {display:flex;flex-direction:column;justify-content:space-between;flex:1;gap:12px;margin-top:10px;}
 .home-grid .region-row {margin:0;grid-template-columns:minmax(65px,1fr) minmax(24px,1.6fr) minmax(54px,auto);gap:10px;}
 .home-dashboard .kpi-tile:hover {transform:none;box-shadow:0 6px 18px rgba(9,71,128,.09);}
 .home-actions-title {margin:7px 0 0;min-height:28px;}
@@ -1438,6 +1444,9 @@ button:focus-visible, input:focus-visible, [role="combobox"]:focus-visible {outl
 .smart-region .region-rows{flex:0!important;gap:9px!important;}
 .smart-age{border-top:1px solid var(--dp-line);margin-top:14px;padding-top:12px;display:grid;gap:7px;font-size:.77rem;color:var(--dp-blue);min-width:0;}
 .smart-age-head{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;}
+.smart-age-title{display:flex;align-items:center;gap:10px;min-width:0;}
+.smart-age-title .panel-section-icon{width:36px;height:36px;border-radius:11px;}
+.smart-age-title .panel-section-icon svg{width:20px;height:20px;}
 .smart-age-track{height:8px;display:flex;border-radius:6px;overflow:hidden;background:var(--dp-soft);}
 .smart-age-track>span{height:100%;display:block;}
 .smart-age-row{display:grid;grid-template-columns:minmax(0,1fr) auto 46px;align-items:center;gap:8px;font-variant-numeric:tabular-nums;}
@@ -3036,7 +3045,9 @@ def home_icon56(kind):
         'stock':'<path d="M3 7l9-4 9 4v10l-9 4-9-4V7Z"/><path d="m3 7 9 4 9-4M12 11v10M7.5 5l9 4"/>',
         'plan':'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18M8 15h2m4 0h2"/>',
         'confirm':'<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1M8 13l3 3 5-6"/>',
-        'activity':'<path d="M3 12h4l3-7 4 14 3-7h4"/>'}
+        'activity':'<path d="M3 12h4l3-7 4 14 3-7h4"/>',
+        'plant':'<path d="M4 18h16"/><path d="M6 18V9l6-4 6 4v9"/><path d="M10 18v-4h4v4"/>',
+        'age':'<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>'}
     return f'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{paths[kind]}</svg>'
 
 
@@ -3099,7 +3110,7 @@ def smart_age_distribution(totals, inv=()):
         pct=q/total*100
         if q: bars.append(f'<span style="width:{pct:.8f}%;background:{color}" title="{level}: {fmt(q)} HI"></span>')
         rows.append(f'<div class="smart-age-row"><span><i style="background:{color}"></i>{level} <small>{age}</small></span><strong>{fmt(q)}</strong><small>{pct:.1f}%</small></div>')
-    return f'<div class="smart-age"><div class="smart-age-head"><b>Antigüedad del stock</b><small>{totals.get("Óptimo",0)/total*100:.1f}% en objetivo</small></div>{weighted}<div class="smart-age-track" role="img" aria-label="Distribución del stock positivo por antigüedad">{"".join(bars)}</div>{"".join(rows)}</div>'
+    return f'<div class="smart-age"><div class="smart-age-head"><div class="smart-age-title"><span class="panel-section-icon" aria-hidden="true">{home_icon56("age")}</span><b>Antigüedad del stock</b></div><small>{totals.get("Óptimo",0)/total*100:.1f}% en objetivo</small></div>{weighted}<div class="smart-age-track" role="img" aria-label="Distribución del stock positivo por antigüedad">{"".join(bars)}</div>{"".join(rows)}</div>'
 
 
 def regional_panel60(regional, scope, totals=None, inv=()):
@@ -3109,7 +3120,16 @@ def regional_panel60(regional, scope, totals=None, inv=()):
         width=100*abs(q)/largest if largest else 0
         rows.append(f'<div class="region-row"><span>{html.escape(PLANTAS[p])}</span><div class="region-track" aria-hidden="true"><span class="{"negative" if q<0 else ""}" style="width:{width:.2f}%"></span></div><strong>{html.escape(fmt(q))}</strong></div>')
     heading='Disponibilidad por planta' if scope=='REG' else 'Disponibilidad de planta'
-    return f'<section class="region-panel smart-region"><h3>{heading}</h3><div class="region-caption">Saldo HI a la fecha de consulta</div><div class="region-rows">{"".join(rows)}</div>{smart_age_distribution(totals or {},inv)}</section>'
+    return (
+        f'<section class="region-panel smart-region">'
+        f'<div class="panel-section-head">'
+        f'<span class="panel-section-icon" aria-hidden="true">{home_icon56("plant")}</span>'
+        f'<div class="panel-section-copy"><h3>{heading}</h3><div class="region-caption">Saldo HI a la fecha de consulta</div></div>'
+        f'</div>'
+        f'<div class="region-rows">{"".join(rows)}</div>'
+        f'{smart_age_distribution(totals or {},inv)}'
+        f'</section>'
+    )
 
 
 def home_report60(scope, day, mode, plants):
