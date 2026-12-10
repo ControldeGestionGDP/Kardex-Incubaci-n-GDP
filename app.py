@@ -1,4 +1,4 @@
-"""IncubaTrack Regional 5.6 | Don Pollo
+"""IncubaTrack Regional 6.0 | Don Pollo
 
 Streamlit + un Google Sheets para Tarapoto, Pucacaca y Loreto.
 No utiliza SQL. No sobrescribe hojas antiguas: crea cuatro hojas IT5_*.
@@ -836,6 +836,58 @@ button:focus-visible, input:focus-visible, [role="combobox"]:focus-visible {outl
 
 [data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"]:has([class*="st-key-home_action_"]), [data-testid="stMain"] [data-testid="stVerticalBlock"][style*="border"]:has([class*="st-key-home_action_"]){border-radius:16px!important;background:#fff!important;box-shadow:0 4px 15px rgba(9,71,128,.045);}
 [data-testid="stMain"] [class*="st-key-home_action_"]{border:none!important;box-shadow:none!important;background:transparent!important;}
+
+/* Enterprise 6.0: calm white surface, consistent hierarchy and focus. */
+:root{--dp-line:rgba(9,71,128,.13);--dp-soft:rgba(9,71,128,.045);--dp-muted:rgba(9,71,128,.82);}
+[data-testid="stAppViewContainer"],[data-testid="stMain"],[data-testid="stSidebar"],[data-testid="stHeader"]{background:#fff!important;}
+[data-testid="stMain"] .block-container,[data-testid="stMainBlockContainer"]{padding-top:6rem!important;max-width:1500px;}
+[data-testid="stMain"] [data-testid="stVerticalBlock"]{gap:1.1rem;}
+[data-testid="stSidebar"] [data-testid="stSidebarUserContent"]{padding-top:2.5rem!important;}
+[data-testid="stSidebar"] [data-testid="stVerticalBlock"]{gap:.6rem;}
+[data-testid="stSidebar"] [data-testid="stElementContainer"]:has(.side-label){min-height:31px!important;margin-bottom:2px;}
+.side-label{padding:7px 0 6px;line-height:1.45;min-height:29px;}
+.brand{min-height:74px;padding-bottom:18px;}
+[data-testid="stSidebar"] [class*="st-key-nav54_"] button{min-height:43px;}
+[data-testid="stSidebar"] [class*="st-key-nav54_"] button:is([kind="primary"],[data-testid="stBaseButton-primary"]){background:#094780!important;color:white!important;box-shadow:inset 3px 0 #ed701b;}
+[data-testid="stSidebar"] [class*="st-key-nav54_"] button:is([kind="primary"],[data-testid="stBaseButton-primary"]) *{color:white!important;}
+[data-testid="stSidebar"] [class*="st-key-nav54_"] button:focus-visible{outline-offset:3px;}
+.home-heading{padding:8px 0 12px;}
+.kpi-tile{min-height:148px;padding:18px 20px;border-radius:15px;}
+.kpi-top{margin-bottom:11px;}.kpi-symbol{width:39px;height:39px;}.kpi-value{letter-spacing:-.045em;}
+.kpi-tile:not(.kpi-main){box-shadow:0 3px 12px rgba(9,71,128,.065);}
+.kpi-main{background:linear-gradient(120deg,#094780 0%,#094780 78%,#0c528d 100%)!important;}
+.kpi-accent{border-top:3px solid #ed701b;}
+.activity-panel{padding:19px 20px;min-height:176px;box-sizing:border-box;}
+.activity-track{height:8px;}.activity-value{font-size:1.6rem;}
+.region-panel{border:1px solid var(--dp-line);border-radius:15px;padding:19px 20px;min-height:176px;box-sizing:border-box;box-shadow:0 3px 12px rgba(9,71,128,.04);}
+.region-panel h3{margin:0!important;padding:0!important;font-size:1rem!important;}
+.region-panel .region-caption{font-size:.74rem;color:var(--dp-muted);margin:5px 0 12px;}
+.region-row{display:grid;grid-template-columns:minmax(70px,1fr) minmax(42px,1.7fr) minmax(66px,auto);gap:12px;align-items:center;margin:12px 0;font-size:.8rem;}
+.region-row strong{text-align:right;font-variant-numeric:tabular-nums;font-weight:650;}
+.region-track{height:7px;border-radius:10px;background:var(--dp-soft);overflow:hidden;}
+.region-track>span{display:block;height:100%;background:var(--dp-blue);border-radius:10px;}
+.region-track>span.negative{background:var(--dp-orange);}
+.import-steps{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:14px 16px;border:1px solid var(--dp-line);border-radius:13px;margin:3px 0 8px;}
+.import-step{display:flex;align-items:center;gap:8px;color:var(--dp-muted);font-size:.83rem;font-weight:550;}
+.import-step i{font-style:normal;width:27px;height:27px;border-radius:50%;display:grid;place-items:center;background:var(--dp-soft);color:var(--dp-blue);font-weight:650;}
+.import-step.current{color:var(--dp-blue);font-weight:700;}.import-step.current i{background:var(--dp-blue);color:white;}
+.import-step.done i{background:rgba(237,112,27,.13);color:var(--dp-blue);}
+.import-connector{height:1px;min-width:12px;flex:1;background:var(--dp-line);}
+.file-intro{display:flex;align-items:center;gap:13px;padding:15px 18px 5px;}
+.file-intro .qa-icon{background:var(--dp-soft);width:42px;height:42px;border-radius:10px;display:grid;place-items:center;flex:none;}
+.file-intro svg{width:23px;height:23px;}.file-intro strong{display:block;font-size:.95rem;}.file-intro small{display:block;color:var(--dp-muted);margin-top:4px;}
+[data-testid="stFileUploaderDropzone"]{min-height:105px;border:1px dashed rgba(9,71,128,.38);border-radius:13px;padding:20px;background:#fff;}
+[data-testid="stFileUploaderDropzone"]:hover{border-color:#094780;background:rgba(9,71,128,.025);}
+[data-testid="stFileUploaderDropzone"] button{border:1px solid #094780;color:#094780;border-radius:9px;}
+[data-testid="stToast"]{background:#fff!important;color:#094780!important;border:1px solid var(--dp-line);border-left:4px solid #ed701b;border-radius:12px;box-shadow:0 8px 24px rgba(9,71,128,.13);}
+.receipt-note{padding:13px 15px;border-left:3px solid #ed701b;border-radius:10px;background:var(--dp-soft);font-size:.86rem;line-height:1.5;color:#094780;}
+[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"]:has(.quick-action){transition:box-shadow .16s,border-color .16s;}
+[data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"]:has(.quick-action):hover{box-shadow:0 6px 20px rgba(9,71,128,.075);}
+.institutional-footer{padding-top:21px;margin-top:24px;}
+@media(max-width:900px){[data-testid="stMain"] .block-container,[data-testid="stMainBlockContainer"]{padding-top:5.75rem!important;}.region-row{gap:8px;}.kpi-tile{min-height:132px;padding:15px;}}
+@media(max-width:600px){.import-steps{gap:6px;padding:12px 9px;}.import-step{font-size:.75rem;gap:5px;}.import-step i{width:23px;height:23px;}.import-connector{min-width:6px;}.region-panel{padding:15px;}.activity-panel{padding:15px;}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important;}.kpi-tile:hover{transform:none;}}
+
 </style>""", unsafe_allow_html=True)
 
 
@@ -868,7 +920,8 @@ def csv_download(label, rows, filename):
     else:
         d = pd.DataFrame(rows)
     st.download_button(label, d.to_csv(index=False, sep=";").encode("utf-8-sig"),
-                       file_name=filename, mime="text/csv", use_container_width=True)
+                       file_name=filename, mime="text/csv", use_container_width=True,
+                       **({"on_click":"ignore"} if "on_click" in inspect.signature(st.download_button).parameters and isinstance(inspect.signature(st.download_button).parameters["on_click"].default,str) else {}))
 
 
 def plant_warehouses(data, plant):
@@ -1752,11 +1805,28 @@ def reconciliation_groups(data,rows,resolved,plant,wh,cutoff,doc,operator,allow_
     return {'partidas':new_parts,'movimientos':moves}
 
 
+def import_steps60(slot, stage):
+    elements=[]
+    for i,label in enumerate(('Importar','Validar','Confirmar'),1):
+        state='done' if i<stage else 'current' if i==stage else 'waiting'
+        marker='✓' if i<stage else str(i)
+        aria=' aria-current="step"' if i==stage else ''
+        elements.append(f'<div class="import-step {state}"{aria}><i aria-hidden="true">{marker}</i><span>{label}</span></div>')
+    slot.markdown('<div class="import-steps" aria-label="Etapas de importación">'+'<span class="import-connector" aria-hidden="true"></span>'.join(elements)+'</div>',unsafe_allow_html=True)
+
+
+def file_intro60(title, detail):
+    st.markdown(f'<div class="file-intro"><span class="qa-icon">{home_icon56("stock")}</span><div><strong>{html.escape(title)}</strong><small>{html.escape(detail)}</small></div></div>',unsafe_allow_html=True)
+
+
 def show_stock_import(data,scope):
+    steps=st.empty(); import_steps60(steps,1)
+    file_intro60('Inventario de huevos incubables','Excel de Incubación · hoja Stock · XLSX o XLSM')
     upload=st.file_uploader('Selecciona el Excel de stock HI (hoja Stock)',type=['xlsx','xlsm'],key='stock5_file_'+str(st.session_state.get('confirm_epoch',0)))
     if not upload:
         st.caption('Archivo esperado: STOCK DE HI · hoja Stock. La planta se detecta automáticamente si está identificada en el archivo.')
         return
+    import_steps60(steps,2)
     try:
         with st.spinner('Validando stock, lotes y fechas…'):
             allrows,declared,issues=read_stock_excel(upload.getvalue())
@@ -1814,6 +1884,7 @@ def show_stock_import(data,scope):
                         else: st.info('No hay diferencias para registrar.')
                     except Exception as e: friendly_error(e)
         return
+    import_steps60(steps,3)
     workflow_step('03','Confirmar','Guarda el saldo físico solo después de revisar el corte.')
     doc=upload.name
     operator=operation_operator('stock5_resp_'+plant)
@@ -1924,16 +1995,19 @@ def show_planning(data,scope,mode=None):
     if mode is None:
         mode=st.radio('Proceso',['Importar programación','Seguimiento y carga real'],horizontal=True,key='plan5_mode')
     if mode=='Importar programación':
+        steps=st.empty(); import_steps60(steps,1)
+        file_intro60('Programación de carga','Excel de Planeamiento · hoja TD · XLSX o XLSM')
         upload=st.file_uploader('PROGRAMACIÓN CARGA H.I. · hoja TD',type=['xlsx','xlsm'],key='plan5_file_'+str(st.session_state.get('confirm_epoch',0)))
         if not upload:
             st.caption('Archivo esperado: PROGRAMACIÓN CARGA H.I. · hoja TD. No se descontará inventario al importar.')
             return
-        index=quality_widget('plan5')
+        import_steps60(steps,2)
         try:
             with st.spinner('Validando programación y subtotales…'):
                 allrows,issues=read_plan_excel(upload.getvalue())
         except Exception as e: friendly_error(e,reading=True); return
         if issues: st.error('\n'.join(issues)); return
+        index=quality_widget('plan5')
         rows=[r for r in allrows if scope=='REG' or r['planta']==scope]
         if not rows: st.warning('No hay programación para esta planta.'); return
         dates=sorted({r['fecha_carga'] for r in rows}); chosen=st.multiselect('Fechas completas a importar',dates,default=dates,key=context_key('plan5_days',scope,hashlib.sha256(upload.getvalue()).hexdigest()))
@@ -1947,6 +2021,7 @@ def show_planning(data,scope,mode=None):
         with st.expander('Detalle de granjas y trazabilidad'):
             frame(preview,300)
         if any(not r['incubadora'] for r in rows): st.info('L vacía: la incubadora queda pendiente hasta confirmar la carga real. No se deducirá del archivo.')
+        import_steps60(steps,3)
         workflow_step('03','Confirmar','Registra la programación sin modificar el inventario.')
         operator=operation_operator('plan5_resp')
         sure=st.checkbox('Confirmo que el archivo contiene la programación completa para las plantas y fechas elegidas; reemplaza la versión anterior de esos días si aún no hay ejecución.',key=confirm_key('plan5_sure',scope,hashlib.sha256(upload.getvalue()).hexdigest(),chosen,tuple(sorted(resolved.items())),operator))
@@ -2149,6 +2224,7 @@ def set_admin(view): st.session_state['admin_view']=view
 def go_page(page, sub=None):
     # Adaptador para todos los accesos de la versión 5.2.
     clear_admin()
+    st.session_state.pop('last_receipt60',None)
     if page=='Stock HI':
         page,sub=('Importar','Stock HI') if sub=='Importar Excel' else ('Consultar','Stock HI')
     elif page=='Cargas':
@@ -2164,12 +2240,13 @@ def open_real_report53(plant,day):
     go_page('Consultar','Reporte final')
     st.session_state['final_mode']='Real'
     st.session_state['final_plant']=plant
+    if st.session_state.get('global_plant','REG') not in ('REG',plant):
+        st.session_state['global_plant']=plant
     st.session_state['report_date53']=day
 
 
 def show_import53(data,scope):
     header('Importar','Sube un Excel. El sistema verifica los datos antes de guardarlos.')
-    workflow_step('01','Elegir archivo','Selecciona el tipo de información que vas a actualizar.')
     kind=st.radio('Tipo de archivo',['Stock HI','Programación'],horizontal=True,key='import_kind53',label_visibility='collapsed')
     if kind=='Stock HI': show_stock_import(data,scope)
     else: show_planning(data,scope,'Importar programación')
@@ -2212,17 +2289,49 @@ def home_metric56(kind,label,value,note,style=''):
     st.markdown(f'<div class="kpi-tile {style}"><div class="kpi-top"><span class="kpi-label">{html.escape(label)}</span><span class="kpi-symbol">{home_icon56(kind)}</span></div><div class="kpi-value">{html.escape(fmt(value))}</div><div class="kpi-note">{html.escape(note)}</div></div>',unsafe_allow_html=True)
 
 
+def home_summary60(data, scope, day):
+    inv=filtered_inventory(data,day,scope)
+    plans=[p for p in latest_plans(data,scope) if p['fecha_carga']==day.isoformat()]
+    moves=[m for m in data['movimientos'] if (scope=='REG' or m['planta']==scope) and txt(m['fecha_movimiento'])[:10]==day.isoformat()]
+    # Only linked loads on or before the consultation date are counted in its plan progress.
+    done=defaultdict(int)
+    for m in data['movimientos']:
+        md=parse_date(m.get('fecha_movimiento'))
+        if m.get('id_plan') and m['tipo']=='CARGA' and md and md<=day:
+            done[m['id_plan']]+=number(m['cantidad'])
+    planned=sum(number(p['cantidad']) for p in plans)
+    confirmed=sum(min(max(0,done[p['id_plan']]),number(p['cantidad'])) for p in plans)
+    regional=[(p,sum(r['saldo'] for r in inv if r['planta']==p)) for p in ('PUC','TAR','LOR') if scope in ('REG',p)]
+    return dict(inv=inv,plans=plans,moves=moves,stock=sum(r['saldo'] for r in inv),planned=planned,confirmed=confirmed,loaded=sum(number(m['cantidad']) for m in moves if m['tipo']=='CARGA'),regional=regional)
+
+
+def regional_panel60(regional, scope):
+    largest=max((abs(q) for _,q in regional),default=0)
+    rows=[]
+    for p,q in regional:
+        width=100*abs(q)/largest if largest else 0
+        rows.append(f'<div class="region-row"><span>{html.escape(PLANTAS[p])}</span><div class="region-track" aria-hidden="true"><span class="{"negative" if q<0 else ""}" style="width:{width:.2f}%"></span></div><strong>{html.escape(fmt(q))}</strong></div>')
+    heading='Disponibilidad regional' if scope=='REG' else 'Disponibilidad de planta'
+    st.markdown(f'<section class="region-panel"><h3>{heading}</h3><div class="region-caption">Saldo HI a la fecha de consulta</div>{"".join(rows)}</section>',unsafe_allow_html=True)
+
+
+def home_report60(scope, day, mode, plants):
+    go_page('Consultar','Reporte final')
+    st.session_state['report_date53']=day.isoformat()
+    st.session_state['final_mode']=mode
+    if scope!='REG': st.session_state['final_plant']=scope
+    elif plants and st.session_state.get('final_plant') not in plants:
+        st.session_state['final_plant']=plants[0]
+
+
 def show_home_simple(data,scope):
     left,right=st.columns([2.6,1],gap='large')
     with left:
         st.markdown('<div class="home-heading"><div class="eyebrow">CENTRO DE OPERACIONES</div><h1>Resumen de incubación</h1><p>Inventario y control de cargas en un solo lugar.</p></div>',unsafe_allow_html=True)
     day=right.date_input('Fecha de consulta',now().date(),max_value=now().date(),format='DD/MM/YYYY',key='home51_date')
-    inv=filtered_inventory(data,day,scope)
-    plans=[p for p in latest_plans(data,scope) if p['fecha_carga']==day.isoformat()]
-    moves=[m for m in data['movimientos'] if (scope=='REG' or m['planta']==scope) and txt(m['fecha_movimiento'])[:10]==day.isoformat()]
-    stock=sum(r['saldo'] for r in inv)
-    planned=sum(number(p['cantidad']) for p in plans)
-    loaded=sum(number(m['cantidad']) for m in moves if m['tipo']=='CARGA')
+    summary=home_summary60(data,scope,day)
+    inv,plans,moves=summary['inv'],summary['plans'],summary['moves']
+    stock,planned,loaded,confirmed=(summary[k] for k in ('stock','planned','loaded','confirmed'))
     a,b,c=st.columns(3,gap='medium')
     with a: home_metric56('stock','Stock HI al corte',stock,f'{stock/HI_CAJA:,.2f} cajas equivalentes','kpi-main')
     with b: home_metric56('plan','Programado del día',planned,f'{len(plans)} líneas programadas')
@@ -2230,6 +2339,17 @@ def show_home_simple(data,scope):
     if any(r['saldo']<0 for r in inv): st.error('Hay saldos negativos. Revisa Auditoría antes de registrar nuevas operaciones.')
     pending=pending_transfer_lines(data,day,scope)
     if pending: st.warning(f'{fmt(sum(r["pendiente"] for r in pending))} HI en tránsito, pendientes de recepción.')
+    left,right=st.columns([1.25,1],gap='medium')
+    with left:
+        if planned>0:
+            pct=100*confirmed/planned
+            detail=f'{fmt(confirmed)} de {fmt(planned)} HI confirmados al corte · {fmt(planned-confirmed)} pendientes.'
+            st.markdown(f'<div class="activity-panel"><span class="activity-icon">{home_icon56("activity")}</span><div class="activity-copy"><strong>Cumplimiento de programación</strong><small>{html.escape(detail)}</small><div class="activity-track" role="progressbar" aria-label="Cumplimiento de programación" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{pct:.1f}"><div style="width:{pct:.2f}%"></div></div></div><div class="activity-value">{pct:.1f}%</div></div>',unsafe_allow_html=True)
+        else:
+            title='Todo listo para comenzar' if not inv and not moves else 'Sin programación para esta fecha'
+            detail='Importa el stock y la programación, o selecciona una fecha con registros.' if not inv and not moves else 'Puedes importar un plan cuando lo recibas.'
+            st.markdown(f'<div class="activity-panel"><span class="activity-icon">{home_icon56("activity")}</span><div class="activity-copy"><strong>{title}</strong><small>{detail}</small></div></div>',unsafe_allow_html=True)
+    with right: regional_panel60(summary['regional'],scope)
     st.markdown('<div class="section-line"><h2>Operación diaria</h2><span>Accesos directos</span></div>',unsafe_allow_html=True)
     a,b,c=st.columns(3,gap='medium')
     with a:
@@ -2244,26 +2364,10 @@ def show_home_simple(data,scope):
         with st.container(border=True):
             quick_action('confirm','Carga real','Registra la ejecución en incubadora.')
             st.button('Confirmar carga',key='home_action_confirm',use_container_width=True,on_click=go_page,args=('Cargas','Confirmar carga'))
-    if planned>0:
-        # Only confirmed movements attached to the current version of each plan count as execution.
-        done=executed(data)
-        confirmed=sum(min(max(0,done.get(p['id_plan'],0)),number(p['cantidad'])) for p in plans)
-        pct=100*confirmed/planned
-        detail=f'{fmt(confirmed)} de {fmt(planned)} HI confirmados de la programación · {fmt(planned-confirmed)} pendientes.'
-        st.markdown(f'<div class="activity-panel"><span class="activity-icon">{home_icon56("activity")}</span><div class="activity-copy"><strong>Avance de la programación</strong><small>{html.escape(detail)}</small><div class="activity-track" role="progressbar" aria-label="Avance de la programación" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{pct:.1f}"><div style="width:{pct:.2f}%"></div></div></div><div class="activity-value">{pct:.1f}%</div></div>',unsafe_allow_html=True)
-    elif not inv and not plans and not moves:
-        st.markdown(f'<div class="activity-panel"><span class="activity-icon">{home_icon56("activity")}</span><div class="activity-copy"><strong>Todo listo para comenzar</strong><small>Importa el stock y la programación, o consulta una fecha con registros.</small></div></div>',unsafe_allow_html=True)
-        return
-    else:
-        st.markdown(f'<div class="activity-panel"><span class="activity-icon">{home_icon56("activity")}</span><div class="activity-copy"><strong>Sin programación para esta fecha</strong><small>El stock se mantiene disponible para consulta. Puedes importar un plan cuando lo recibas.</small></div></div>',unsafe_allow_html=True)
-    st.markdown('<div class="section-line"><h2>Resumen por planta</h2></div>',unsafe_allow_html=True)
-    rows=[]
-    for p in PLANTAS:
-        if scope not in ('REG',p): continue
-        saldo=sum(r['saldo'] for r in inv if r['planta']==p)
-        rows.append({'Planta':PLANTAS[p],'Stock HI':saldo,'Cajas equivalentes':round(saldo/HI_CAJA,2),'Programado HI':sum(number(r['cantidad']) for r in plans if r['planta']==p),'Cargado HI':sum(number(m['cantidad']) for m in moves if m['planta']==p and m['tipo']=='CARGA')})
-    frame(rows,160 if len(rows)>1 else 105)
-    st.button('Consultar reporte final',use_container_width=True,on_click=go_page,args=('Cargas','Vista final'))
+    if plans or loaded:
+        mode='Real' if loaded else 'Programado'
+        available_plants=tuple(p for p in ('PUC','TAR','LOR') if any(r['planta']==p for r in (moves if mode=='Real' else plans) if mode!='Real' or r['tipo']=='CARGA'))
+        st.button('Consultar reporte final',use_container_width=True,on_click=home_report60,args=(scope,day,mode,available_plants))
 
 
 def show_stock_simple(data,scope,view=None):
@@ -2324,6 +2428,10 @@ def show_moves_simple(data,scope,view=None):
         if len(rows)>400: st.caption('Se muestran los 400 movimientos más recientes. La descarga contiene todos los registros filtrados.')
 
 
+def dismiss_receipt60():
+    st.session_state.pop('last_receipt60',None)
+
+
 def main():
     next_view=st.session_state.pop('next_view53',None)
     if next_view: go_page(*next_view)
@@ -2346,7 +2454,7 @@ def main():
             st.caption('Evita operaciones simultáneas sobre las mismas partidas.')
             for label in ['Movimientos de inventario','Carga manual','Catálogos y reglas','Auditoría','Trazabilidad','Migrar versión 4']:
                 st.button(label,key='admin_'+label,use_container_width=True,on_click=set_admin,args=(label,))
-        st.caption('IncubaTrack · 5.6')
+        st.caption('IncubaTrack · 6.0')
     try:
         with st.spinner('Consultando datos de Incubación…'):
             setup()
@@ -2360,13 +2468,19 @@ def main():
         st.stop()
     context_bar(data,scope)
     if st.session_state.pop('refresh_requested',False):
-        st.toast('Datos actualizados correctamente.')
+        st.toast('Datos actualizados correctamente.',icon='✅')
     if 'notice' in st.session_state:
         notice=st.session_state.pop('notice')
-        st.success(notice)
+        st.toast(notice,icon='✅')
         report=st.session_state.pop('notice_report53',None)
-        if report:
-            st.button('Consultar carga registrada',on_click=open_real_report53,args=report,key='notice53_report')
+        if report: st.session_state['last_receipt60']=(notice,report)
+    receipt=st.session_state.get('last_receipt60')
+    if receipt:
+        notice,report=receipt
+        st.markdown(f'<div class="receipt-note" role="status"><strong>Operación registrada</strong><br>{html.escape(notice)}</div>',unsafe_allow_html=True)
+        a,b=st.columns([2,1])
+        a.button('Consultar carga registrada',on_click=open_real_report53,args=report,key='notice53_report',use_container_width=True)
+        b.button('Cerrar aviso',on_click=dismiss_receipt60,key='notice60_close',use_container_width=True)
     admin=st.session_state.get('admin_view','')
     try:
         if admin:
