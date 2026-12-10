@@ -599,31 +599,59 @@ def inventory(data, cutoff=None):
         a["saldo"] = variance.get(txt(r.get("id_partida")), 0)
         a["cantidad_inicial"] = number(r.get("cantidad_inicial"))
         a["edad_repro"] = number(r.get("edad_repro"))
-        f = parse_dt(r.get("fecha_postura"))
-        a["dias_postura"] = round((datetime.combine(cutoff, dt_time()) - f).total_seconds() / 86400, 2) if f else None
+        a["dias_postura"] = storage_days(r.get("fecha_postura"), cutoff)
         out.append(a)
     return out
 
 
-def limits(data, plant):
-    defaults = {"OBJ_MENOR_50": 7, "OBJ_50_59": 5, "OBJ_60_MAS": 3}
-    for p in data["parametros"]:
-        if p.get("planta") == plant and p.get("clave") in defaults:
-            n = number(p.get("valor"), -1)
-            if 0 < n <= 30:
-                defaults[p["clave"]] = n
-    return defaults
+# Política regional de almacenamiento: días calendario desde la postura.
+STORAGE_GOAL = 7
+STORAGE_ACCEPTABLE = 9
+STORAGE_INTERMEDIATE = 12
+STORAGE_LEGEND = "Óptimo: 0–7 días · Aceptable: 8–9 · Intermedio: 10–12 · Crítico: desde 13 días."
+
+
+def storage_days(posture, cutoff):
+    fp = parse_date(posture)
+    day = cutoff if isinstance(cutoff, date) else parse_date(cutoff)
+    if isinstance(day, datetime): day = day.date()
+    if not fp or not day or fp > day: return None
+    return (day - fp).days
+
+
+def storage_level(days):
+    if days is None or days < 0: return "Sin datos"
+    if days <= STORAGE_GOAL: return "Óptimo"
+    if days <= STORAGE_ACCEPTABLE: return "Aceptable"
+    if days <= STORAGE_INTERMEDIATE: return "Intermedio"
+    return "Crítico"
 
 
 def status(r, data):
     if r["saldo"] <= 0:
         return "Sin saldo" if r["saldo"] == 0 else "Saldo negativo"
-    if not r["edad_repro"] or r["dias_postura"] is None:
-        return "Sin datos"
-    p = limits(data, r["planta"])
-    limit = p["OBJ_MENOR_50"] if r["edad_repro"] < 50 else p["OBJ_50_59"] if r["edad_repro"] < 60 else p["OBJ_60_MAS"]
-    delta = limit - r["dias_postura"]
-    return "Objetivo superado" if delta < 0 else "Prioridad hoy" if delta <= 1 else "En plazo"
+    return storage_level(r["dias_postura"])
+
+
+def storage_alerts(inv):
+    totals = defaultdict(int)
+    for r in inv:
+        if r["saldo"] > 0:
+            totals[storage_level(r.get("dias_postura"))] += r["saldo"]
+    if totals["Crítico"]:
+        st.error(f'{fmt(totals["Crítico"])} HI en estado crítico (13 días o más). Priorizar y coordinar su evaluación con Incubación.')
+    if totals["Intermedio"]:
+        st.warning(f'{fmt(totals["Intermedio"])} HI en estado intermedio (10–12 días). Priorizar su programación.')
+    if totals["Sin datos"]:
+        st.warning(f'{fmt(totals["Sin datos"])} HI sin fecha de postura válida. Revisa los registros.')
+
+
+def storage_load_notice(posture, day):
+    days = storage_days(posture, day)
+    level = storage_level(days)
+    if level in ("Intermedio", "Crítico"):
+        st.warning(f'Almacenamiento al cargar: {days} días · {level}. Verifica la condición del lote con Incubación. El aviso no bloquea el registro.')
+    return level
 
 
 def asof_options(data, plant, wh, cutoff, kind=None):
@@ -1164,6 +1192,10 @@ button:focus-visible, input:focus-visible, [role="combobox"]:focus-visible {outl
   .institutional-footer {padding-bottom:max(12px,env(safe-area-inset-bottom,0px));}
 }
 
+/* Manual: styles scoped to the optional guide, no global layout changes. */
+.live-guide-kicker {color:var(--dp-blue);font-size:.73rem;letter-spacing:.085em;font-weight:700;border-left:3px solid var(--dp-orange);padding-left:9px;line-height:1.5;}
+[data-testid="stMain"] [class*="st-key-live_guide_panel"] {border-color:var(--dp-line);background:#fff;}
+@media(max-width:767px){[class*="st-key-live_guide_panel"] button{min-height:48px;white-space:normal;} .live-guide-kicker{overflow-wrap:anywhere;}}
 </style>""", unsafe_allow_html=True)
 
 
@@ -1269,7 +1301,7 @@ def show_dashboard(data, scope):
         by = pd.DataFrame([{"Clase": c, "HI": sum(r["saldo"] for r in inv if r["tipo_hi"] == c)} for c in TIPOS_HI])
         st.bar_chart(by.set_index("Clase"), height=300)
     st.subheader("Alertas operativas")
-    alerts = [r for r in inv if r["saldo"] > 0 and status(r,data) in ("Objetivo superado", "Prioridad hoy")]
+    alerts = [r for r in inv if r["saldo"] > 0 and status(r,data) in ("Intermedio", "Crítico")]
     a,b,c = st.columns(3)
     a.metric("HI por priorizar", fmt(sum(r["saldo"] for r in alerts)))
     b.metric("Partidas activas", fmt(sum(r["saldo"] > 0 for r in inv)))
@@ -1280,7 +1312,7 @@ def show_dashboard(data, scope):
         st.error("Se encontraron saldos negativos históricos. Revisar Auditoría antes de operar.")
     frame([{"Planta": PLANTAS[r["planta"]], "Lote": r["lote"], "Clase": r["tipo_hi"],
         "Postura": r["fecha_postura"][:16], "Saldo HI": r["saldo"], "Estado": status(r,data)} for r in alerts[:35]], 280)
-    st.caption("Alertas de antigüedad: se aplican parámetros de ejemplo 7/5/3 días por edad de reproductora, hasta que Incubación los valide.")
+    st.caption(STORAGE_LEGEND)
 
 
 def show_inventory(data, scope):
@@ -1306,7 +1338,7 @@ def show_inventory(data, scope):
     v3.metric("Recepciones con saldo", fmt((show["Saldo HI"]>0).sum()))
     frame(show.sort_values(["Postura", "Planta"], ascending=[True,True]), 540)
     csv_download("Exportar existencias (CSV)", show, "incubatrack_existencias.csv")
-    st.caption("Leyenda: Objetivo superado = sobrepasó los días configurados; Prioridad hoy = ≤1 día restante; En plazo = dentro del objetivo.")
+    st.caption(STORAGE_LEGEND)
 
 
 def show_receipts(data, scope):
@@ -1383,6 +1415,11 @@ def show_loads(data, scope):
     doc = c.text_input("Orden / documento de carga *", key="load_doc")
     st.markdown("**Selecciona los huevos que ingresarán a la máquina:**")
     lines = chosen_lines(data, plant, wh, "load")
+    selected_ids = {line["id_partida"] for line in lines}
+    aged = [(p["lote"], storage_days(p.get("fecha_postura"), fecha)) for p in data["partidas"] if p["id_partida"] in selected_ids]
+    priority = [(lot, days) for lot, days in aged if storage_level(days) in ("Intermedio", "Crítico")]
+    if priority:
+        st.warning("Revisa la antigüedad de los lotes seleccionados: " + ", ".join(f"{lot} ({days} días, {storage_level(days)})" for lot, days in priority) + ". El aviso no bloquea el registro.")
     count = sum(x["cantidad"] for x in lines)
     a,b = st.columns([3,1])
     operator = a.text_input("Responsable *", value=st.session_state.get("operador", ""), key="load_resp")
@@ -1743,7 +1780,7 @@ def show_audit(data,scope):
 
 
 def show_catalogs(data,scope):
-    header("Catálogos y reglas", "Configura almacenes y máquinas por planta, y valida los objetivos de antigüedad.")
+    header("Catálogos y reglas", "Configura almacenes y máquinas por planta y consulta la regla regional de almacenamiento.")
     t1,t2,t3 = st.tabs(["Almacenes","Incubadoras","Parámetros"])
     with t1:
         frame([{"Planta":PLANTAS.get(w["id_planta"],w["id_planta"]),"Código":w["id_almacen"],
@@ -1789,27 +1826,17 @@ def show_catalogs(data,scope):
                 result("Incubadora agregada correctamente.")
             except Exception as exc: friendly_error(exc)
     with t3:
-        plant = st.selectbox("Planta para los objetivos",list(PLANTAS),format_func=lambda p:PLANTAS[p])
-        rules = limits(data,plant)
-        st.info("Los valores 7/5/3 días provienen del Excel de Pucacaca como ejemplos. Valídalos con Incubación antes de usarlos oficialmente.")
-        with st.form(confirm_key("set_parameters",plant)):
-            a,b,c=st.columns(3)
-            n1=a.number_input("Repro <50 semanas (días)",1,30,value=rules["OBJ_MENOR_50"])
-            n2=b.number_input("Repro 50-59 semanas (días)",1,30,value=rules["OBJ_50_59"])
-            n3=c.number_input("Repro ≥60 semanas (días)",1,30,value=rules["OBJ_60_MAS"])
-            responsible=st.text_input("Aprobado / configurado por *",value=st.session_state.get("operador",""))
-            confirmed=st.checkbox("Confirmo que estos parámetros fueron validados por Incubación")
-            submit=st.form_submit_button("Guardar parámetros",type="primary")
-        if submit:
-            try:
-                if not (responsible.strip() and confirmed):
-                    raise ValueError("Indica responsable y aprobación de los objetivos.")
-                rows=[fields("parametros",{"id_parametro":uid("PAR"),"planta":plant,"clave":key,
-                    "valor":value,"responsable":responsible,"creado_en":stamp()})
-                    for key,value in (("OBJ_MENOR_50",n1),("OBJ_50_59",n2),("OBJ_60_MAS",n3))]
-                batch_write({"parametros":rows})
-                result("Parámetros guardados para "+PLANTAS[plant]+".")
-            except Exception as exc: friendly_error(exc)
+        st.subheader("Objetivo regional de almacenamiento")
+        st.caption("Pucacaca · Tarapoto · Loreto. Días calendario desde la fecha de postura, sin distinción por edad de reproductora.")
+        a,b,c=st.columns(3)
+        a.metric("Objetivo", f"{STORAGE_GOAL} días")
+        b.metric("Máximo aceptable", f"{STORAGE_ACCEPTABLE} días")
+        c.metric("Límite intermedio", f"{STORAGE_INTERMEDIATE} días")
+        frame([{"Estado":"Óptimo", "Días":"0–7", "Acción":"Operación normal"},
+               {"Estado":"Aceptable", "Días":"8–9", "Acción":"Programar oportunamente"},
+               {"Estado":"Intermedio", "Días":"10–12", "Acción":"Priorizar carga"},
+               {"Estado":"Crítico", "Días":"13 o más", "Acción":"Evaluar con Incubación"}], 190)
+        st.info("Regla regional fija. Los parámetros históricos por edad de reproductora se conservan en la base, pero ya no se aplican a las alertas. No se modifica el saldo ni se bloquean cargas por antigüedad.")
 
 
 # ---------------- Excel operativo v5: stock, maestro y programación ----------------
@@ -2355,6 +2382,7 @@ def show_planning(data,scope,mode=None):
     wh=warehouses[0]['id_almacen'] if len(warehouses)==1 else st.selectbox('Almacén de salida',[w['id_almacen'] for w in warehouses],key='plan5_wh_'+pid)
     machine=st.selectbox('Incubadora real',[m['id_maquina'] for m in machines],format_func=lambda k:next(m['nombre'] for m in machines if m['id_maquina']==k),key='plan5_machine_'+pid)
     actual=st.date_input('Fecha real de carga',value=min(now().date(),parse_date(p['fecha_carga'])),max_value=now().date(),format='DD/MM/YYYY',key='plan5_actual_'+pid)
+    storage_load_notice(p['fecha_postura'], actual)
     if actual.isoformat()!=p['fecha_carga']:
         st.warning('La fecha real difiere de la programación. Confirma únicamente si la carga ya ocurrió en esa fecha.')
     available=[r for r in asof_options(data,plant,wh,actual,'OK') if plan_matches(r,p,sub)]
@@ -2645,6 +2673,7 @@ def show_home_simple(data,scope):
     cards.extend([activity,regional_panel60(summary['regional'],scope)])
     st.markdown('<div class="home-dashboard"><div class="home-grid">'+''.join(cards)+'</div></div>',unsafe_allow_html=True)
     if any(r['saldo']<0 for r in inv): st.error('Hay saldos negativos. Revisa Auditoría antes de registrar nuevas operaciones.')
+    storage_alerts(inv)
     pending=pending_transfer_lines(data,day,scope)
     if pending: st.warning(f'{fmt(sum(r["pendiente"] for r in pending))} HI en tránsito, pendientes de recepción.')
     st.markdown('<div class="section-line home-actions-title"><h2>Operación diaria</h2><span>Accesos directos</span></div>',unsafe_allow_html=True)
@@ -2690,12 +2719,14 @@ def show_stock_simple(data,scope,view=None):
     a.metric('Stock disponible',fmt(qty)); b.metric('Cajas equivalentes',f'{qty/HI_CAJA:,.2f}'); c.metric('Lotes con saldo',len({(r['planta'],r['lote'],r.get('lote_pr')) for r in inv}))
     rows=[]
     for r in sorted(inv,key=lambda x:(x['fecha_postura'],x['lote'])):
-        fp=parse_date(r['fecha_postura']); row={'Planta':PLANTAS[r['planta']],'Lote':r['lote'],'Granja':r.get('granja') or 'Sin identificar','F. postura':fp,'Días alm.':(day-fp).days if fp else None,'Stock HI':r['saldo'],'Cajas':r['saldo']/HI_CAJA}
+        fp=parse_date(r['fecha_postura']); row={'Planta':PLANTAS[r['planta']],'Lote':r['lote'],'Granja':r.get('granja') or 'Sin identificar','F. postura':fp,'Días alm.':r['dias_postura'],'Stock HI':r['saldo'],'Cajas':r['saldo']/HI_CAJA,'Estado':status(r,data)}
         rows.append(row)
     if not rows:
         empty_state('No hay existencias para este filtro','Cambia la fecha o el lote; si aún no tienes inventario, importa el Excel.')
         st.button('Importar stock HI',type='primary',on_click=go_page,args=('Stock HI','Importar Excel'),key='stock52_empty')
         return
+    storage_alerts(inv)
+    st.caption(STORAGE_LEGEND)
     table=pd.DataFrame(rows)
     st.dataframe(table,hide_index=True,use_container_width=True,height=min(560,40+len(rows)*35),column_config={'F. postura':st.column_config.DateColumn(format='DD/MM/YYYY'),'Cajas':st.column_config.NumberColumn(format='%.2f')})
     csv_download('Descargar stock',table,'stock_hi.csv')
@@ -2736,6 +2767,96 @@ def show_moves_simple(data,scope,view=None):
         if len(rows)>400: st.caption('Se muestran los 400 movimientos más recientes. La descarga contiene todos los registros filtrados.')
 
 
+# Manual en vivo: navega a las pantallas reales mediante los mismos callbacks.
+# El recorrido solo cambia estado de navegación, nunca registra operaciones.
+GUIDE_STEPS = (
+    ("Inicio y contexto", "Inicio", None,
+     "Abre el menú lateral (en el celular, pulsa »). En Planta elige tu sede y escribe tu nombre en Responsable. En Inicio, Fecha de consulta cambia el corte; Stock HI es el saldo disponible, Programado es el plan del día y Cargado son las salidas reales.",
+     "Localiza Operación diaria. Sus tarjetas son accesos directos a las tareas habituales."),
+    ("Importar stock HI", "Importar", "Stock HI",
+     "Pulsa Selecciona el Excel de stock HI (hoja Stock). Usa el archivo de inventario de tu planta. Si falta la granja, abre Granja de origen · maestro de reproductoras y sube Reproductoras Calidad.",
+     "Comprueba la fecha efectiva del corte, las llegadas posteriores y los HI incluidos. En una primera apertura, confirma solo si corresponde al saldo físico. Si ya hay historial, revisa las diferencias: no se suman al stock automáticamente."),
+    ("Importar programación", "Importar", "Programación",
+     "Pulsa PROGRAMACIÓN CARGA H.I. · hoja TD y elige el Excel de Planeamiento. Revisa fechas completas, lotes, cantidad y la incubadora (columna L).",
+     "Guardar programación (sin descontar stock) registra el plan. No representa una carga real hasta que la confirmes."),
+    ("Confirmar carga real", "Confirmar", None,
+     "Elige Fecha programada y Línea programada. Selecciona Incubadora real y Fecha real de carga; verifica Stock compatible y HI realmente cargados.",
+     "Solo si la carga ocurrió, escribe el documento y confirma. Confirmar carga y descontar HI registra la salida real; puedes hacerlo parcialmente si corresponde."),
+    ("Carga manual", "Carga manual", None,
+     "Selecciona planta, almacén, máquina, fecha y orden. Elige las partidas disponibles y sus cantidades. En celular puedes usar la selección y los campos numéricos.",
+     "Utiliza esta opción únicamente para cargas fuera de programación. No repitas una carga ya confirmada desde el Excel."),
+    ("Movimientos de inventario", "Movimientos de inventario", None,
+     "En Operación, elige Ingreso, Transferencia, Baja / ajuste o Conteo físico. Kardex permite consultar los registros. Cada movimiento conserva su documento y responsable.",
+     "Una transferencia sale del origen y queda en tránsito hasta confirmar la llegada en destino. Una baja o ajuste requiere sustento; no se borra el historial."),
+    ("Consultar stock y antigüedad", "Consultar", "Stock HI",
+     "Elige Fecha de corte y busca por lote o granja. Días alm. se calcula desde la fecha de postura; aumenta conforme avanza la fecha de consulta.",
+     STORAGE_LEGEND + " Las alertas orientan la prioridad de carga; no descuentan huevos."),
+    ("Reporte final de carga", "Consultar", "Reporte final",
+     "Selecciona planta, tipo de carga (Programado o Real) y fecha. Consulta las seis columnas: Lote, Edad, F. postura, Días alm., Carga HI y Cantidad de cajas.",
+     "Descargar reporte CSV exporta los registros filtrados. En móvil desplaza la tabla lateralmente. Cada caja equivale a 360 HI."),
+    ("Consultar kardex", "Consultar", "Kardex",
+     "Filtra por tipo de movimiento o busca un lote o documento. Revisa entradas y salidas; usa Descargar kardex para obtener el detalle.",
+     "El kardex es una consulta. Si encuentras diferencias, revisa los documentos antes de registrar un ajuste."),
+    ("Catálogos y reglas", "Catálogos y reglas", None,
+     "Abre las pestañas Almacenes e Incubadoras para consultar los códigos de cada planta. Pucacaca cuenta con el catálogo PUC-INC-01 a PUC-INC-24, salvo códigos previos que requieran revisión.",
+     "En Parámetros consulta los límites regionales de 7, 9 y 12 días. Agrega máquinas o almacenes solo si existen físicamente."),
+    ("Auditoría", "Auditoría", None,
+     "Abre Incidencias para revisar inconsistencias y saldos negativos. Libro de movimientos y Conteos permiten contrastar el historial con los registros físicos.",
+     "Si encuentras una incidencia, coordina su revisión antes de repetir operaciones. El manual no corrige ni elimina registros."),
+    ("Trazabilidad", "Trazabilidad", None,
+     "Busca el lote, documento o partida y selecciona Partida. Revisa la cadena de procedencia, los movimientos y las partidas derivadas en otras plantas.",
+     "Finaliza el manual. Puedes volver a activarlo desde el menú lateral siempre que lo necesites."),
+)
+
+
+def guide_close():
+    st.session_state.pop("live_guide_step", None)
+
+
+def guide_go(index):
+    index = max(0, min(len(GUIDE_STEPS)-1, int(index)))
+    st.session_state["live_guide_step"] = index
+    _, page, sub, _, _ = GUIDE_STEPS[index]
+    if page in ("Carga manual", "Movimientos de inventario", "Catálogos y reglas", "Auditoría", "Trazabilidad"):
+        set_admin(page)
+    else:
+        go_page(page, sub)
+
+
+def guide_on_target(page, sub):
+    admin = st.session_state.get("admin_view", "")
+    if page in ("Carga manual", "Movimientos de inventario", "Catálogos y reglas", "Auditoría", "Trazabilidad"):
+        return admin == page
+    if admin or st.session_state.get("main_nav53", "Inicio") != page:
+        return False
+    if page == "Importar": return st.session_state.get("import_kind53", "Stock HI") == sub
+    if page == "Consultar": return st.session_state.get("consult_kind53", "Stock HI") == sub
+    return True
+
+
+def live_guide():
+    if "live_guide_step" not in st.session_state: return
+    i = max(0, min(len(GUIDE_STEPS)-1, st.session_state["live_guide_step"]))
+    title, page, sub, instruction, verification = GUIDE_STEPS[i]
+    supports_key = "key" in inspect.signature(st.container).parameters
+    with st.container(border=True, **({"key":"live_guide_panel"} if supports_key else {})):
+        st.markdown(f'<div class="live-guide-kicker">MANUAL EN VIVO · PASO {i+1} DE {len(GUIDE_STEPS)}</div>',unsafe_allow_html=True)
+        st.progress((i+1)/len(GUIDE_STEPS))
+        st.markdown("**" + title + "**")
+        st.write(instruction)
+        st.caption(verification)
+        st.caption("El recorrido solo navega. Los botones de operación sí registran datos reales si los confirmas.")
+        if not guide_on_target(page, sub):
+            st.button("Ir a la pantalla de este paso",key="guide_target",on_click=guide_go,args=(i,),use_container_width=True)
+        a,b,c=st.columns(3)
+        a.button("Anterior",key="guide_prev",disabled=i==0,on_click=guide_go,args=(i-1,),use_container_width=True)
+        if i+1<len(GUIDE_STEPS):
+            b.button("Siguiente",key="guide_next",type="primary",on_click=guide_go,args=(i+1,),use_container_width=True)
+        else:
+            b.button("Finalizar",key="guide_finish",type="primary",on_click=guide_close,use_container_width=True)
+        c.button("Cerrar manual",key="guide_close",on_click=guide_close,use_container_width=True)
+
+
 def dismiss_receipt60():
     st.session_state.pop('last_receipt60',None)
 
@@ -2762,6 +2883,10 @@ def main():
             st.caption('Evita operaciones simultáneas sobre las mismas partidas.')
             for label in ['Catálogos y reglas','Auditoría','Trazabilidad']:
                 st.button(label,key='admin_'+label,use_container_width=True,on_click=set_admin,args=(label,))
+        if 'live_guide_step' in st.session_state:
+            st.button('Cerrar manual en vivo',key='guide_sidebar_close',on_click=guide_close,use_container_width=True)
+        else:
+            st.button('Manual en vivo',key='guide_sidebar_open',on_click=guide_go,args=(0,),use_container_width=True,**({'icon':':material/help_outline:'} if supports_icon else {}))
         st.caption('IncubaTrack · 6.2')
     try:
         with st.spinner('Consultando datos de Incubación…'):
@@ -2775,6 +2900,7 @@ def main():
         st.markdown('<footer class="institutional-footer"><strong>Desarrollado por Gerencia de Planeamiento Estratégico</strong><small>Grupo Don Pollo</small></footer>',unsafe_allow_html=True)
         st.stop()
     context_bar(data,scope)
+    live_guide()
     if st.session_state.pop('refresh_requested',False):
         st.toast('Datos actualizados correctamente.',icon='✅')
     if 'notice' in st.session_state:
