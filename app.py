@@ -1071,6 +1071,28 @@ def loading_qty_changed(ctx,rid,key):
     loading_set(ctx,rid,st.session_state[key])
 
 
+def loading_context(plant, wh, fecha, mid):
+    return context_key('loading_context',plant,wh,fecha.isoformat(),mid,st.session_state.get('confirm_epoch',0))
+
+
+def loading_set_page(key, page):
+    st.session_state[key]=page
+
+
+def loading_fill(entry, cap):
+    st.session_state[entry]=int(cap)
+
+
+def loading_add_quantity(ctx, rid, entry, cap):
+    qty=number(st.session_state.get(entry))
+    if 0<qty<=cap and rid not in loading_draft(ctx):
+        loading_set(ctx,rid,qty)
+
+
+def loading_review_mode(ctx, review):
+    st.session_state[context_key('one_review_mode',ctx)]=bool(review)
+
+
 def loading_summary(draft,lookup,fecha):
     total=sum(int(q) for q in draft.values() if q>0)
     ages=defaultdict(int); day_sum=day_volume=age_sum=age_volume=0
@@ -1134,45 +1156,69 @@ def loading_summary_markup(summary,plant_stock,valid):
 
 
 def manual_load_lines(data, plant, wh, fecha, mid):
-    ctx=context_key('loading_context',plant,wh,fecha.isoformat(),mid,st.session_state.get('confirm_epoch',0))
+    ctx=loading_context(plant,wh,fecha,mid)
     draft=loading_draft(ctx)
     opts=loading_options(data,plant,wh,fecha)
     lookup={r['id_partida']:r for r in opts}
     duplicates=Counter((txt(r['lote']),txt(r['fecha_postura'])[:10]) for r in opts)
     summary=loading_summary(draft,lookup,fecha)
-    # En móvil el resumen corto se mantiene visible arriba de la lista.
-    st.markdown(f'<div class="sl-mobile-total"><span>Carga en preparación · {len(draft)} partidas</span><b>{fmt(summary["total"])} HI · {summary["cajas"]:,.2f} cajas</b></div>',unsafe_allow_html=True)
-    left,right=st.columns([1.65,1],gap='medium')
-    with left:
-        st.markdown(f'<div class="sl-heading"><span class="sl-icon">{home_icon56("stock")}</span><div><b>Inventario disponible</b><small>Más antiguos primero · {len(opts)} partidas al corte</small></div></div>',unsafe_allow_html=True)
-        q=st.text_input('Buscar lote o granja',placeholder='Ej. 239',key=context_key('loading_search',plant,wh))
-        state=st.selectbox('Antigüedad',['Todos','Óptimo','Aceptable','Intermedio','Crítico','Sin datos'],key=context_key('loading_filter',plant,wh))
-        rows=loading_filter(opts,q,state,fecha)
-        if not rows: st.info('No hay partidas con saldo que coincidan con los filtros a esta fecha.')
-        else:
-            page_size=7
-            pages=(len(rows)+page_size-1)//page_size
-            page=st.selectbox('Página',list(range(1,pages+1)),format_func=lambda x:f'{x} de {pages} · {len(rows)} partidas',key=context_key('loading_page',ctx,q,state,pages)) if pages>1 else 1
-            if not mobile_device():
-                table_head,action_head=st.columns([5,1.65],gap='small')
-                with table_head: st.markdown('<div class="sl-table-head"><span>Lote / Granja</span><span>F. postura</span><span>Edad</span><span>Días alm.</span><span>Disponible HI</span></div>',unsafe_allow_html=True)
-                with action_head: st.markdown('<div class="sl-action-head">HI a agregar</div>',unsafe_allow_html=True)
-            for r in rows[(page-1)*page_size:page*page_size]:
-                rid=r['id_partida']; chosen=rid in draft
-                with st.container(border=True):
-                    info,action=st.columns([5,1.65],gap='small')
-                    with info: st.markdown(loading_row(r,fecha,duplicates[(txt(r['lote']),txt(r['fecha_postura'])[:10])]>1),unsafe_allow_html=True)
-                    with action:
-                        if chosen:
-                            st.button('✓ Agregado',key=context_key('loading_add',ctx,rid),disabled=True,use_container_width=True)
-                        else:
-                            cap=int(r['saldo'])
-                            entry=context_key('loading_pick_qty',ctx,rid,cap)
-                            qty=st.number_input('HI a agregar',min_value=0,max_value=cap,value=0,step=1,key=entry,label_visibility='collapsed',help=f'Máximo disponible: {fmt(cap)} HI')
-                            st.button('＋ Agregar',key=context_key('loading_add',ctx,rid),disabled=qty<=0,
-                                on_click=loading_set,args=(ctx,rid,int(qty)),use_container_width=True)
-                            st.button('Todo el saldo',key=context_key('loading_add_all',ctx,rid),on_click=loading_set,args=(ctx,rid,cap),use_container_width=True)
-            st.caption('Ingresa la cantidad exacta y pulsa Agregar, o usa Todo el saldo. La selección se conserva al buscar, filtrar o pasar de página.')
+    mobile=mobile_device()
+    review=mobile and bool(st.session_state.get(context_key('one_review_mode',ctx)))
+    if mobile:
+        for k in (context_key('loading_search',plant,wh),context_key('loading_filter',plant,wh)):
+            if k in st.session_state: st.session_state[k]=st.session_state[k]
+        if review:
+            st.button('← Volver al inventario',key=context_key('one_back',ctx),on_click=loading_review_mode,args=(ctx,False),use_container_width=True)
+        if not review and draft:
+            # Barra nativa: el botón cambia de pantalla sin escribir datos.
+            keyed='key' in inspect.signature(st.container).parameters
+            with st.container(**({'key':'one_review_bar'} if keyed else {})):
+                st.markdown(f'<div class="one-review-copy"><small>{len(draft)} partidas en preparación</small><b>{fmt(summary["total"])} HI · {summary["cajas"]:,.2f} cajas</b></div>',unsafe_allow_html=True)
+                st.button('Revisar carga →',key=context_key('one_review',ctx),type='primary',on_click=loading_review_mode,args=(ctx,True),use_container_width=True)
+        left=right=st.container()
+    else:
+        left,right=st.columns([1.65,1],gap='medium')
+    if not review:
+        with left:
+            st.markdown(f'<div class="sl-heading"><span class="sl-icon">{home_icon56("stock")}</span><div><b>Inventario disponible</b><small>Más antiguos primero · {len(opts)} partidas al corte</small></div></div>',unsafe_allow_html=True)
+            q=st.text_input('Buscar lote o granja',placeholder='Ej. 239',key=context_key('loading_search',plant,wh))
+            state=st.selectbox('Antigüedad',['Todos','Óptimo','Aceptable','Intermedio','Crítico','Sin datos'],key=context_key('loading_filter',plant,wh))
+            rows=loading_filter(opts,q,state,fecha)
+            if not rows: st.info('No hay partidas con saldo que coincidan con los filtros a esta fecha.')
+            else:
+                page_size=7
+                pages=(len(rows)+page_size-1)//page_size
+                page_key=context_key('loading_page',ctx,q,state,pages)
+                page=max(1,min(pages,number(st.session_state.get(page_key),1)))
+                if pages>1:
+                    with st.container(**({'key':'one_pager'} if 'key' in inspect.signature(st.container).parameters else {})):
+                        prev,info,next_=st.columns([1,3,1],gap='small')
+                        prev.button('‹',key=context_key('one_prev',page_key),disabled=page==1,on_click=loading_set_page,args=(page_key,page-1),use_container_width=True,help='Página anterior')
+                        info.markdown(f'<div class="one-page-label"><b>{(page-1)*page_size+1}–{min(page*page_size,len(rows))} de {len(rows)}</b><small>Página {page} / {pages}</small></div>',unsafe_allow_html=True)
+                        next_.button('›',key=context_key('one_next',page_key),disabled=page==pages,on_click=loading_set_page,args=(page_key,page+1),use_container_width=True,help='Página siguiente')
+                if not mobile_device():
+                    table_head,action_head=st.columns([5,1.65],gap='small')
+                    with table_head: st.markdown('<div class="sl-table-head"><span>Lote / Granja</span><span>F. postura</span><span>Edad</span><span>Días alm.</span><span>Disponible HI</span></div>',unsafe_allow_html=True)
+                    with action_head: st.markdown('<div class="sl-action-head">HI a agregar</div>',unsafe_allow_html=True)
+                for r in rows[(page-1)*page_size:page*page_size]:
+                    rid=r['id_partida']; chosen=rid in draft
+                    with st.container(border=True):
+                        info,action=st.columns([5,1.65],gap='small')
+                        with info: st.markdown(loading_row(r,fecha,duplicates[(txt(r['lote']),txt(r['fecha_postura'])[:10])]>1),unsafe_allow_html=True)
+                        with action:
+                            if chosen:
+                                st.button('✓ Agregado',key=context_key('loading_add',ctx,rid),disabled=True,use_container_width=True)
+                            else:
+                                cap=int(r['saldo'])
+                                entry=context_key('loading_pick_qty',ctx,rid,cap)
+                                qty=st.number_input('HI a agregar',min_value=0,max_value=cap,value=0,step=1,key=entry,label_visibility='collapsed',help=f'Máximo disponible: {fmt(cap)} HI')
+                                st.button('＋ Agregar',key=context_key('loading_add',ctx,rid),disabled=qty<=0,
+                                    on_click=loading_add_quantity,args=(ctx,rid,entry,cap),use_container_width=True)
+                                st.button('Usar todo',key=context_key('loading_add_all',ctx,rid),on_click=loading_fill,args=(entry,cap),use_container_width=True)
+                st.caption('Indica los HI y pulsa Agregar. Usar todo completa la cantidad. Tus partidas se conservan al filtrar.')
+    if mobile and not review:
+        if draft: st.markdown('<div class="one-review-space" aria-hidden="true"></div>',unsafe_allow_html=True)
+        return []
     with right:
         st.markdown(f'<div class="sl-heading"><span class="sl-icon">{home_icon56("confirm")}</span><div><b>Carga en preparación</b><small>{html.escape(mid)} · {len(draft)} partidas</small></div></div>',unsafe_allow_html=True)
         if not draft: st.info('Agrega partidas desde el inventario para preparar la carga.')
@@ -1249,7 +1295,13 @@ def commit_consumption(kind, code, lines, plant, wh, date_op, document, operator
     validate_deltas(data, rows)
     batch_write({"movimientos": rows})
     reset_id(code)
-    result(f"{kind}: {fmt(sum(x['cantidad'] for x in lines))} HI registrados en {PLANTAS[plant]}.")
+    if kind=='CARGA':
+        st.session_state['inc_cycle_plant']=plant
+        st.session_state[context_key('inc_selected',plant)]=machine
+        st.session_state[context_key('inc_filter',plant)]='Todas'
+        result(f'Carga registrada: {fmt(sum(x["cantidad"] for x in lines))} HI · {machine}. Stock actualizado; incubadora ocupada.', ('Confirmar','Incubadoras'), (plant,date_op))
+    else:
+        result(f"{kind}: {fmt(sum(x['cantidad'] for x in lines))} HI registrados en {PLANTAS[plant]}.")
 
 
 # -------------------- Estilos, navegación y componentes --------------------
@@ -1781,6 +1833,22 @@ button:focus-visible, input:focus-visible, [role="combobox"]:focus-visible {outl
 @media(max-width:900px){[data-testid="stMain"] [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .inc-machine-tile){gap:12px!important;}[data-testid="stMain"] [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .inc-machine-tile)>[data-testid="stColumn"]{flex:1 1 calc((100% - 12px)/2)!important;width:calc((100% - 12px)/2)!important;max-width:calc((100% - 12px)/2)!important;}.inc-machine-tile svg{width:54px;height:66px;}.inc-detail-grid{grid-template-columns:repeat(2,minmax(0,1fr));}}
 @media(max-width:380px){.inc-kpis{grid-template-columns:1fr;}.inc-kpis .kpi-tile{min-height:0;}.inc-machine-tile b{font-size:.74rem;}}
 
+/* One Click: controles compactos y revisión móvil sin alterar las otras vistas. */
+.one-page-label{text-align:center;color:var(--dp-blue);line-height:1.3;padding:5px 0;}.one-page-label b,.one-page-label small{display:block;}.one-page-label b{font-size:.82rem;}.one-page-label small{font-size:.7rem;color:var(--dp-muted);margin-top:3px;}
+[data-testid="stMain"] [class*="st-key-one_prev_"] button,[data-testid="stMain"] [class*="st-key-one_next_"] button{font-size:1.4rem;min-height:44px;padding:0;}
+[data-testid="stMain"] [class*="st-key-loading_add_all_"] button{border:0!important;background:transparent!important;box-shadow:none!important;color:var(--dp-blue)!important;min-height:32px;font-size:.75rem;text-decoration:underline;padding:3px 6px;}
+.one-review-copy{color:var(--dp-blue);line-height:1.35;}.one-review-copy small,.one-review-copy b{display:block;}.one-review-copy b{font-size:1rem;}.one-review-copy small{font-size:.72rem;}.one-review-space{height:112px;}
+[data-testid="stDialog"]:has(.inc-detail) [role="dialog"]{max-width:min(600px,calc(100vw - 24px));color:var(--dp-blue);background:#fff;}
+[data-testid="stDialog"]:has(.inc-detail) [data-testid="stBaseButton-primary"]{background:#094780;color:#fff;border-color:#094780;min-height:44px;}
+@media(max-width:900px){
+ [data-testid="stMain"] .st-key-one_review_bar{position:fixed!important;bottom:max(10px,env(safe-area-inset-bottom,0px));left:12px;right:12px;width:auto!important;max-width:none!important;z-index:90;background:#fff;padding:11px 13px;border:1px solid var(--dp-line);border-radius:13px;box-shadow:0 5px 24px rgba(9,71,128,.19);}
+ [data-testid="stMain"] .st-key-one_review_bar [data-testid="stVerticalBlock"]{gap:6px!important;}
+ [data-testid="stMain"] .st-key-one_review_bar button{min-height:44px;}
+ [data-testid="stMain"] .st-key-one_pager [data-testid="stHorizontalBlock"]{flex-wrap:nowrap!important;gap:8px!important;}
+ [data-testid="stMain"] .st-key-one_pager [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]{flex:1 1 0!important;width:0!important;}
+ [data-testid="stMain"] .st-key-one_pager [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]:nth-child(2){flex:3 1 0!important;}
+ [data-testid="stDialog"] .inc-detail-grid{grid-template-columns:repeat(2,minmax(0,1fr));}
+}
 </style>""", unsafe_allow_html=True)
 
 
@@ -2011,7 +2079,7 @@ def show_loads(data, scope):
         if requested[1] not in machine_ids:
             st.warning('La incubadora seleccionada ya no está disponible. Elige otra máquina.')
     if machine_key not in st.session_state:
-        st.session_state[machine_key] = machine_ids[0]
+        st.session_state[machine_key] = None
     elif st.session_state[machine_key] not in machine_ids:
         st.session_state[machine_key] = None
     mid = a.selectbox("Incubadora *", machine_ids, index=None,
@@ -2021,10 +2089,12 @@ def show_loads(data, scope):
         st.caption('Selecciona una incubadora disponible para preparar la carga.'); return
     fecha = b.date_input("Fecha de carga", value=now().date(), max_value=now().date(), format="DD/MM/YYYY", key="load_date")
     doc = c.text_input("Orden / documento de carga *", key="load_doc")
-    st.caption('Registro fuera de programación · El borrador se conserva por planta, almacén, incubadora y fecha durante esta operación.')
+    st.caption('Elige los huevos y revisa la carga antes de confirmar.')
     lines = manual_load_lines(data, plant, wh, fecha, mid)
+    if mobile_device() and not st.session_state.get(context_key('one_review_mode',loading_context(plant,wh,fecha,mid))):
+        return
     st.divider()
-    operator = st.text_input("Responsable *", value=st.session_state.get("operador", ""), key="load_resp")
+    operator = operation_operator('load_resp')
     with st.expander("Observaciones (opcional)"):
         notes = st.text_area("Observaciones de carga", key="load_notes")
     ready=False
@@ -2037,7 +2107,7 @@ def show_loads(data, scope):
             ready=True
         except ValueError as exc: st.warning(str(exc))
     if ready:
-        st.success(f'Validación previa correcta: {fmt(sum(x["cantidad"] for x in lines))} HI · {mid}.')
+        st.success(f'Lista para confirmar · {mid} · {fmt(sum(x["cantidad"] for x in lines))} HI. La incubadora quedará ocupada.')
     elif lines and (not doc.strip() or not operator.strip()):
         st.caption('Completa la orden y el responsable para habilitar la confirmación.')
     confirm = st.checkbox("Confirmo la incubadora, la orden y las cantidades realmente cargadas", key=confirm_key("load_ok",plant,wh,mid,fecha,doc,operator,lines),disabled=not ready)
@@ -3441,9 +3511,25 @@ def show_machine_availability(data, scope):
     if not visible:
         empty_state('Sin incubadoras '+('ocupadas' if view=='Ocupadas' else 'disponibles'),'Selecciona Todas para consultar el catálogo completo.'); return
     pick_key=context_key('inc_selected',plant)
-    visible_ids=[m['id_maquina'] for m in visible]
-    if st.session_state.get(pick_key) not in visible_ids: st.session_state[pick_key]=visible_ids[0]
-    selected=st.session_state[pick_key]
+    selected=st.session_state.get(pick_key)
+    # No se preselecciona una máquina. El clic tiene una acción clara según el estado.
+    requested=st.session_state.pop('one_inc_cycle_request',None)
+    if requested and requested[0]==plant and requested[1] in states:
+        mid=requested[1]
+        if callable(getattr(st,'dialog',None)):
+            @st.dialog('Ciclo de incubadora')
+            def cycle_dialog(machine_id):
+                show_incubation_detail(data,plant,machine_id,states[machine_id])
+                if st.button('Cerrar',key=context_key('one_cycle_close',plant,machine_id),use_container_width=True): st.rerun()
+            cycle_dialog(mid)
+        else:
+            # Streamlit anterior: detalle arriba de las máquinas, sin desplazamiento al final.
+            st.session_state['one_inc_inline']=(plant,mid)
+    inline=st.session_state.get('one_inc_inline')
+    if inline and inline[0]==plant and inline[1] in states:
+        mid=inline[1]
+        show_incubation_detail(data,plant,mid,states[mid])
+        st.button('Cerrar detalle',key='one_inc_inline_close',on_click=incubation_close_inline,use_container_width=True)
     for offset in range(0,len(visible),6):
         row=st.columns(6,gap='small')
         for col,m in zip(row,visible[offset:offset+6]):
@@ -3451,8 +3537,36 @@ def show_machine_availability(data, scope):
             with col:
                 with st.container(border=True):
                     st.markdown(f'<div class="inc-machine-tile {"inc-busy" if is_busy else "inc-free"} {"inc-selected" if mid==selected else ""}">{incubation_icon(is_busy)}<b>{html.escape(mid)}</b><small><i></i>{"En incubación" if is_busy else "Disponible"}</small></div>',unsafe_allow_html=True)
-                    st.button('Seleccionada' if mid==selected else 'Ver detalle',key=context_key('inc_tile',plant,mid),use_container_width=True,disabled=mid==selected,on_click=incubation_select,args=(pick_key,mid),help='Consultar '+mid)
-    mid=selected; state=states[mid]; is_busy=state['status']=='Ocupada'
+                    st.button('Ver ciclo' if is_busy else 'Cargar',key=context_key('inc_tile',plant,mid),use_container_width=True,on_click=incubation_action,args=(plant,mid,is_busy),help=('Consultar ciclo de ' if is_busy else 'Preparar carga en ')+mid)
+    with st.expander('Historial de ciclos'):
+        ids=[m['id_maquina'] for m in machines]
+        mid=st.selectbox('Incubadora',ids,index=ids.index(selected) if selected in ids else None,placeholder='Selecciona una máquina',key=context_key('one_history',plant))
+        if mid: show_incubation_history(data,mid)
+
+
+def incubation_close_inline():
+    st.session_state.pop('one_inc_inline',None)
+
+
+def incubation_action(plant,mid,busy):
+    st.session_state[context_key('inc_selected',plant)]=mid
+    incubation_close_inline()
+    if busy:
+        st.session_state['one_inc_cycle_request']=(plant,mid)
+    else:
+        incubation_open_load(plant,mid)
+
+
+def show_incubation_history(data,mid):
+    history=incubation_history(data,mid)
+    if not history: st.caption('Sin ciclos registrados para esta máquina.')
+    for day,_,action,doc,operator in history[:30]:
+        st.markdown(f'<div class="inc-history-row"><b>{html.escape(action)}</b><span>{html.escape(display_date_short(day))}</span><small>{html.escape(doc or "Sin orden")} · {html.escape(operator or "Sin responsable")}</small></div>',unsafe_allow_html=True)
+    if len(history)>30: st.caption('Se muestran los últimos 30 eventos. Consulta el Kardex para los movimientos de carga.')
+
+
+def show_incubation_detail(data,plant,mid,state):
+    is_busy=state['status']=='Ocupada'
     with st.container(border=True):
         st.markdown(f'<div class="inc-detail"><div class="inc-detail-icon">{incubation_icon(is_busy)}</div><div><small>INCUBADORA SELECCIONADA</small><h3>{html.escape(mid)}</h3><b class="{"inc-busy" if is_busy else "inc-free"}">{"En incubación" if is_busy else "Disponible"}</b></div></div>',unsafe_allow_html=True)
         if is_busy:
@@ -3463,9 +3577,9 @@ def show_machine_availability(data, scope):
             st.markdown('<div class="inc-detail-grid">'+''.join(f'<div><small>{html.escape(label)}</small><strong>{html.escape(value)}</strong></div>' for label,value in details)+'</div>',unsafe_allow_html=True)
             st.caption('Orden de carga: '+(state.get('doc') or 'Sin registro')+' · Responsable: '+(state.get('operator') or 'Sin registro'))
             if qty is None: st.caption('El historial no permite identificar con certeza el volumen de este ciclo. Consulta Kardex.')
-            operator=operation_operator('inc_release_operator')
+            operator=operation_operator(context_key('inc_release_operator',plant,mid))
             confirmed=st.checkbox('Confirmo que terminó el ciclo y la incubadora está físicamente lista para una nueva carga.',key=confirm_key('inc_release_ok',plant,mid,state['cycle'],operator))
-            if st.button('Liberar incubadora',type='primary',disabled=not confirmed or not txt(operator),use_container_width=True,key='inc_release_save'):
+            if st.button('Liberar incubadora',type='primary',disabled=not confirmed or not txt(operator),use_container_width=True,key=context_key('inc_release_save',plant,mid,state['cycle'])):
                 try:
                     row=machine_event_row(plant,mid,'LIBERACION',now().date(),operator,expected=state['cycle'])
                     batch_write({'parametros':[row]})
@@ -3474,17 +3588,10 @@ def show_machine_availability(data, scope):
         else:
             st.caption('Máquina disponible según los registros. Verifica su condición física antes de cargar.')
             if state.get('day'): st.caption('Última liberación: '+state['day'].strftime('%d/%m/%Y')+' · '+(state.get('operator') or 'Sin responsable registrado'))
-            st.button('Registrar nueva carga',type='primary',use_container_width=True,key='inc_new_load',on_click=incubation_open_load,args=(plant,mid))
+            st.button('Registrar nueva carga',type='primary',use_container_width=True,key=context_key('inc_new_load',plant,mid),on_click=incubation_open_load,args=(plant,mid))
         with st.expander('Historial de ciclos'):
-            history=incubation_history(data,mid)
-            if not history: st.caption('Sin ciclos registrados para esta máquina.')
-            for day,_,action,doc,operator in history[:30]:
-                st.markdown(f'<div class="inc-history-row"><b>{html.escape(action)}</b><span>{html.escape(display_date_short(day))}</span><small>{html.escape(doc or "Sin orden")} · {html.escape(operator or "Sin responsable")}</small></div>',unsafe_allow_html=True)
-            if len(history)>30: st.caption('Se muestran los últimos 30 eventos. Consulta el Kardex para los movimientos de carga.')
+            show_incubation_history(data,mid)
 
-
-def incubation_select(key, mid):
-    st.session_state[key]=mid
 
 
 def show_confirm53(data,scope):
@@ -3792,7 +3899,7 @@ GUIDE_STEPS = (
      "Elige Fecha programada y Línea programada. Selecciona Incubadora real y Fecha real de carga; verifica Stock compatible y HI realmente cargados.",
      "Solo si la carga ocurrió, escribe el documento y confirma. Confirmar carga y descontar HI registra la salida real; puedes hacerlo parcialmente si corresponde."),
     ("Carga manual", "Carga manual", None,
-     "Selecciona planta, almacén, incubadora, fecha y orden. Ingresa los HI antes de pulsar Agregar, o usa Todo el saldo. En Carga en preparación ajusta o retira partidas. Revisa y confirma. La máquina queda ocupada; desde Incubadoras puedes liberarla cuando termine el ciclo físico.",
+     "Selecciona planta, almacén, incubadora, fecha y orden. Ingresa los HI o pulsa Usar todo y después Agregar. En Carga en preparación ajusta o retira partidas. Revisa y confirma. La máquina queda ocupada; desde Incubadoras puedes liberarla cuando termine el ciclo físico.",
      "Utiliza esta opción únicamente para cargas fuera de programación. No repitas una carga ya confirmada desde el Excel."),
     ("Movimientos de inventario", "Movimientos de inventario", None,
      "En Operación, elige Ingreso, Transferencia, Baja / ajuste o Conteo físico. Kardex permite consultar los registros. Cada movimiento conserva su documento y responsable.",
