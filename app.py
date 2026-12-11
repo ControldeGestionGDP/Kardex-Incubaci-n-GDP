@@ -5,7 +5,7 @@ No utiliza SQL. No sobrescribe hojas antiguas: crea cuatro hojas IT5_*.
 
 Integridad: movimientos inmutables, saldo derivado del kardex, escritura multihoja
 mediante Google Sheets spreadsheets.batchUpdate (appendCells), IDs idempotentes.
-Rev. 37 Excellence | Candidato de cierre. Autopruebas y recuperación manual de borradores.
+Rev. 38 Excellence | Anulación integral del ciclo con trazabilidad y validación atómica.
 Barrera QA y diario IT5_Registro conservados; aceptación real pendiente.
 No equivale a una BD transaccional: requiere que todos los escritores usen esta revisión.
 La concurrencia de la API y la recuperación deben probarse en una copia de producción.
@@ -489,6 +489,7 @@ def effective_loads(data, cutoff=None):
 
 
 MACHINE_EVENT = 'CICLO_INCUBADORA_V1'
+CYCLE_CANCEL = 'ANULACION_CARGA'
 
 
 PUC_FORECAST = 'PUC_PREVISION_CICLO_V1'
@@ -654,6 +655,8 @@ def validate_machine_lifecycle(data, groups):
                 raise ValueError('Ocupación existente inválida. Solo una máquina disponible de Pucacaca, con fecha y sustento.')
         elif action==PUC_SANITARY:
             raise ValueError('El flujo de Pucacaca ya no utiliza este evento. Confirma la disponibilidad física.')
+        elif action==CYCLE_CANCEL:
+            validate_cycle_cancel(data,groups,r,e,state)
         elif action=='LIBERACION':
             if state['status']!='Ocupada' or state['cycle']!=e.get('expected'):
                 raise ValueError(f'El estado de {mid} cambió. Actualiza antes de liberar.')
@@ -718,6 +721,99 @@ def correction_rows(data, movement_id, qty, doc, operator, reason):
         new['id_plan']=old.get('id_plan',''); moves.append(new)
     smart_validate_write(data,{'movimientos':moves})
     return moves
+
+
+def cycle_cancel_lines(data,plant,mid,cycle):
+    """Solo el ciclo activo con operaciones explícitas; nunca inferir por fecha u orden."""
+    state=machine_states(data).get(mid,{})
+    if state.get('status')!='Ocupada' or state.get('cycle')!=cycle:
+        raise ValueError('El ciclo cambió o ya no está ocupado. Actualiza la pantalla.')
+    if not any(m['id_maquina']==mid for m in active_machines(data,plant)):
+        raise ValueError('La incubadora no pertenece a la planta activa.')
+    events=[r for r in data['parametros'] if r.get('clave')==MACHINE_EVENT and r.get('id_parametro')==cycle and r.get('planta')==plant]
+    if len(events)!=1: raise ValueError('No existe una referencia explícita al ciclo. Usa la corrección individual con Control de Gestión.')
+    e=json.loads(events[0]['valor']); ops=e.get('operations')
+    if e.get('action')!='CARGA' or e.get('machine')!=mid or not isinstance(ops,list) or not ops or any(not isinstance(x,str) or not x for x in ops) or len(set(ops))!=len(ops):
+        raise ValueError('Este ciclo no tiene una carga identificable. No es posible anularlo automáticamente.')
+    ops=set(ops)
+    loads=[m for m in data['movimientos'] if m['tipo']=='CARGA']
+    by_id={m['id_movimiento']:m for m in loads}
+    if len(by_id)!=len(loads): raise ValueError('Hay movimientos duplicados. Revisa Auditoría.')
+    roots=[m for m in loads if m['id_operacion'] in ops and m.get('id_maquina')==mid]
+    if {m['id_operacion'] for m in roots}!=ops or any(m['planta']!=plant or parse_date(m['fecha_movimiento'])!=state.get('day') or norm(m['documento'])!=norm(e.get('doc')) or norm(m.get('causa'))=='CORRECCION DE CARGA' for m in roots):
+        raise ValueError('Las referencias originales del ciclo son inconsistentes. Revisa Auditoría.')
+    for r in data['parametros']:
+        if r.get('clave')!=MACHINE_EVENT or r.get('id_parametro')==cycle: continue
+        other=json.loads(r['valor'])
+        if other.get('action')=='CARGA' and other.get('machine')==mid and ops.intersection(other.get('operations') or []):
+            raise ValueError('Las operaciones están asociadas a más de un ciclo. Revisa Auditoría.')
+    # Seguir las correcciones por ID de movimiento, incluso si fueron parciales.
+    related={m['id_movimiento'] for m in roots}
+    reversals=defaultdict(list)
+    for m in data['movimientos']:
+        if m['tipo']==REVERSAL_KIND and txt(m.get('causa')).startswith(REVERSAL_PREFIX):
+            reversals[txt(m['causa'])[len(REVERSAL_PREFIX):]].append(m)
+    by_op=defaultdict(list)
+    for m in loads: by_op[m['id_operacion']].append(m)
+    todo=list(related)
+    while todo:
+        original=by_id[todo.pop()]; revs=reversals.get(original['id_movimiento'],[])
+        if len(revs)>1: raise ValueError('Hay reversiones duplicadas. Revisa Auditoría.')
+        if not revs: continue
+        rev=revs[0]
+        if any(txt(rev.get(k))!=txt(original.get(k)) for k in ('planta','almacen','id_partida','fecha_movimiento','id_maquina','id_plan')) or number(rev['cantidad'])!=number(original['cantidad']) or number(rev['variacion'])!=number(original['cantidad']):
+            raise ValueError('Existe una reversión histórica inconsistente. Revisa Auditoría.')
+        replacements=by_op.get(rev['id_operacion'],[])
+        if len(replacements)>1: raise ValueError('Corrección histórica ambigua. Revisa Auditoría.')
+        for m in replacements:
+            if m['id_movimiento'] in related or norm(m.get('causa'))!='CORRECCION DE CARGA' or any(txt(m.get(k))!=txt(original.get(k)) for k in ('planta','almacen','id_partida','fecha_movimiento','id_maquina','id_plan')):
+                raise ValueError('La cadena de correcciones no es verificable.')
+            related.add(m['id_movimiento']); todo.append(m['id_movimiento'])
+    # Rechazar movimientos del mismo ciclo que no se puedan relacionar con certeza.
+    for m in loads:
+        if m.get('id_maquina')==mid and m.get('planta')==plant and parse_date(m['fecha_movimiento'])==state.get('day') and norm(m['documento'])==norm(e.get('doc')) and m['id_movimiento'] not in related:
+            raise ValueError('Hay otras cargas con la misma orden y fecha. Revisa Auditoría.')
+    lines=sorted((by_id[k] for k in related if not reversals.get(k)),key=lambda m:m['id_movimiento'])
+    for m in lines:
+        if number(m['cantidad'])<=0 or number(m['variacion'])!=-number(m['cantidad']): raise ValueError('Cantidad de carga inconsistente.')
+        correction_allowed(data,m)
+    return lines
+
+
+def cycle_cancel_document(cycle):
+    return stable('ANUL',cycle)
+
+
+def validate_cycle_cancel(data,groups,row,event,state):
+    if event.get('expected')!=state.get('cycle') or parse_date(event.get('day'))!=now().date() or not txt(event.get('reason')) or event.get('physical_free') is not True or event.get('doc')!=cycle_cancel_document(state['cycle']):
+        raise ValueError('Anulación inválida: requiere ciclo vigente, sustento y confirmación física.')
+    if any(k not in ('movimientos','parametros') and rs for k,rs in groups.items()) or len(groups.get('parametros',[]))!=1:
+        raise ValueError('La anulación debe guardarse como una operación independiente.')
+    lines=cycle_cancel_lines(data,row['planta'],event['machine'],state['cycle'])
+    ids=[m['id_movimiento'] for m in lines]
+    moves=groups.get('movimientos',[])
+    refs=[txt(m.get('causa'))[len(REVERSAL_PREFIX):] for m in moves if m.get('tipo')==REVERSAL_KIND and txt(m.get('causa')).startswith(REVERSAL_PREFIX)]
+    if event.get('reversed')!=ids or sorted(refs)!=ids or len(moves)!=len(ids) or any(m.get('documento')!=event['doc'] or m.get('observacion')!=event['reason'] or m.get('responsable')!=row.get('responsable') for m in moves):
+        raise ValueError('La carga cambió o la reversión no está completa. Actualiza y revisa nuevamente.')
+
+
+def cycle_cancel_groups(data,plant,mid,cycle,operator,reason,expected_ids):
+    if not txt(operator) or not txt(reason): raise ValueError('Indica el responsable y el motivo de anulación.')
+    lines=cycle_cancel_lines(data,plant,mid,cycle)
+    ids=[m['id_movimiento'] for m in lines]
+    if list(expected_ids)!=ids: raise ValueError('Las partidas del ciclo cambiaron. Actualiza antes de anular.')
+    doc=cycle_cancel_document(cycle); moves=[]; parts={p['id_partida']:p for p in data['partidas']}
+    for old in lines:
+        p=parts.get(old['id_partida'])
+        if not p or p['planta']!=plant or p['almacen']!=old['almacen']: raise ValueError('No se pudo verificar la partida original.')
+        op=stable('CORR',old['id_movimiento'])
+        rev=make_mov(op,p,REVERSAL_KIND,number(old['cantidad']),parse_date(old['fecha_movimiento']),doc,operator,machine=mid,cause=REVERSAL_PREFIX+old['id_movimiento'],obs=txt(reason),mid=stable('MOV',op,'REV'))
+        rev['variacion']=number(old['cantidad']); rev['id_plan']=old.get('id_plan',''); moves.append(rev)
+    row=machine_event_row(plant,mid,CYCLE_CANCEL,now().date(),operator,doc=doc,expected=cycle)
+    e=json.loads(row['valor']); e.update(reason=txt(reason),physical_free=True,reversed=ids); row['valor']=json.dumps(e,ensure_ascii=False)
+    groups={'movimientos':moves,'parametros':[row]}
+    smart_validate_write(data,groups)
+    return groups
 
 
 def receipt_fingerprint(p):
@@ -1243,7 +1339,7 @@ def auth36_authorize(data,groups):
         if kinds-{'partidas','movimientos','transferencias','lineas','confirmaciones','conteos','parametros'}:
             raise ValueError('Esta operación requiere autorización de Administración.')
         for r in groups.get('parametros',[]):
-            if r.get('clave') not in (MACHINE_EVENT,PUC_FORECAST):
+            if r.get('clave') not in (MACHINE_EVENT,PUC_FORECAST) or (r.get('clave')==MACHINE_EVENT and json.loads(r['valor']).get('action')==CYCLE_CANCEL):
                 raise ValueError('La configuración o corrección requiere Administración.')
         for r in groups.get('movimientos',[]):
             if r.get('tipo')==REVERSAL_KIND or norm(r.get('causa'))=='CORRECCION DE CARGA':
@@ -4782,7 +4878,7 @@ def show_planning(data,scope,mode=None):
         if not auth36_allowed('administrador','planeamiento'):
             show_plan_followup26(data,scope); return
         steps=st.empty(); import_steps60(steps,1)
-        file_intro60('Programación de carga','Excel de Planeamiento · hoja TD · XLSX o XLSM · Rev. 37')
+        file_intro60('Programación de carga','Excel de Planeamiento · hoja TD · XLSX o XLSM · Rev. 38')
         upload=st.file_uploader('PROGRAMACIÓN CARGA H.I. · hoja TD',type=['xlsx','xlsm'],key='plan24_file_'+str(st.session_state.get('confirm_epoch',0)))
         upload = practice_upload(upload, 'plan')
         if not upload:
@@ -5574,7 +5670,7 @@ def incubation_history(data, mid):
         e=json.loads(r['valor'])
         if e.get('machine')!=mid: continue
         if e.get('action')=='CARGA': tracked.add((e.get('day'),norm(e.get('doc'))))
-        rows.append((e.get('day',''),r.get('creado_en',''), {'CARGA':'Carga confirmada',PUC_EXISTING:'Ocupación física registrada',PUC_SANITARY:'Evento histórico · verificar disponibilidad','LIBERACION':'Liberación confirmada'}.get(e.get('action'),'Evento de ciclo'), e.get('doc',''),r.get('responsable','')))
+        rows.append((e.get('day',''),r.get('creado_en',''), {'CARGA':'Carga confirmada',PUC_EXISTING:'Ocupación física registrada',PUC_SANITARY:'Evento histórico · verificar disponibilidad','LIBERACION':'Liberación confirmada',CYCLE_CANCEL:'Carga completa anulada'}.get(e.get('action'),'Evento de ciclo'), e.get('doc',''),r.get('responsable','')))
     legacy={}
     for m in data['movimientos']:
         if m['tipo']!='CARGA' or m.get('id_maquina')!=mid or norm(m.get('causa'))=='CORRECCION DE CARGA': continue
@@ -5785,6 +5881,32 @@ def show_puc_cycle_controls(data,mid,state):
         except Exception as exc: friendly_error(exc)
 
 
+def show_cycle_cancel(data,plant,mid,state):
+    if not auth36_allowed('administrador'): return
+    with st.expander('Anular carga completa · Administración'):
+        st.caption('Solo para errores de registro o pruebas. No utilizar si los huevos fueron cargados físicamente. El historial original se conserva.')
+        try: lines=cycle_cancel_lines(data,plant,mid,state['cycle'])
+        except ValueError as exc: st.info(str(exc)); return
+        ids=[m['id_movimiento'] for m in lines]; qty=sum(number(m['cantidad']) for m in lines)
+        planned=sum(number(m['cantidad']) for m in lines if m.get('id_plan'))
+        parts={p['id_partida']:p for p in data['partidas']}
+        st.markdown('<div class="inc-detail-grid">'+''.join(f'<div><small>{label}</small><strong>{value}</strong></div>' for label,value in [('HI a restituir',fmt(qty)),('HI vinculados al plan',fmt(planned)),('Partidas vigentes',fmt(len(lines))),('Estado final','Disponible')])+'</div>',unsafe_allow_html=True)
+        if lines:
+            frame([{'Lote':parts.get(m['id_partida'],{}).get('lote','—'),'Postura':display_date_short(parts.get(m['id_partida'],{}).get('fecha_postura','')),'HI':number(m['cantidad']),'Origen':'Programado' if m.get('id_plan') else 'Adicional'} for m in lines],min(230,80+35*len(lines)))
+        else: st.info('Todas las líneas ya fueron revertidas. Solo se cerrará el ciclo, sin cambiar el inventario.')
+        k=context_key('cancel38',plant,mid,state['cycle'],tuple(ids))
+        operator=operation_operator(k+'_op')
+        reason=st.text_area('Motivo de anulación *',key=k+'_reason',placeholder='Ej. Carga de prueba; no hubo salida física de huevos.')
+        st.caption('Documento automático: '+cycle_cancel_document(state['cycle']))
+        ack=st.checkbox('Confirmo que fue un error de registro, que los huevos permanecen en stock y que la incubadora está físicamente libre.',key=confirm_key(k,reason,operator,tuple(ids)))
+        if st.button('Anular carga completa',key=k+'_save',use_container_width=True,disabled=not (ack and txt(reason) and txt(operator))):
+            try:
+                fresh=read_fresh(); groups=cycle_cancel_groups(fresh,plant,mid,state['cycle'],operator,reason,ids)
+                batch_write(groups)
+                result(f'Carga anulada de {mid}. {fmt(qty)} HI restituidos; incubadora disponible. Historial conservado.')
+            except Exception as exc: friendly_error(exc)
+
+
 def show_incubation_detail(data,plant,mid,state):
     is_busy=state['status']=='Ocupada'
     with st.container(border=True):
@@ -5814,6 +5936,7 @@ def show_incubation_detail(data,plant,mid,state):
                 return
             if plant=='PUC':
                 show_puc_cycle_controls(data,mid,state)
+                show_cycle_cancel(data,plant,mid,state)
                 with st.expander('Historial de ciclos'): show_incubation_history(data,mid)
                 return
             operator=operation_operator(context_key('inc_release_operator',plant,mid))
@@ -5824,6 +5947,7 @@ def show_incubation_detail(data,plant,mid,state):
                     batch_write({'parametros':[row]})
                     result(f'{mid} liberada. Disponible para una nueva carga.')
                 except Exception as exc: friendly_error(exc)
+            show_cycle_cancel(data,plant,mid,state)
         else:
             st.caption('Máquina disponible según los registros. Verifica su condición física antes de cargar.')
             if state.get('day'): st.caption('Última liberación: '+state['day'].strftime('%d/%m/%Y')+' · '+(state.get('operator') or 'Sin responsable registrado'))
@@ -6597,6 +6721,17 @@ def excellence_self_test():
         test['parametros'].append(qa_row(j,'OPEN')); require(qa_pending(test)['ref']==j['ref'])
         test['parametros'].append(qa_row(j,'COMMIT')); require(qa_pending(test) is None and qa_state(test,j['ref'])=='COMMIT')
     check('Diario persistente: apertura y cierre',journal)
+    def cancel_cycle():
+        test,p=fixture(); lines=[dict(id_partida=p['id_partida'],cantidad=1800,disponible=100000)]
+        moves=unified_moves(test,lines,'PUC','ALM-PUC',day,mid,None,'QA-38-CARGA','QA')
+        for k,rs in add_machine_events(test,{'movimientos':moves}).items(): test[k].extend(rs)
+        cycle=machine_states(test)[mid]['cycle']; ids=[m['id_movimiento'] for m in cycle_cancel_lines(test,'PUC',mid,cycle)]
+        groups=cycle_cancel_groups(test,'PUC',mid,cycle,'QA','Prueba aislada',ids)
+        rejected(lambda:smart_validate_write(test,{'parametros':groups['parametros']}))
+        for k,rs in groups.items(): test[k].extend(rs)
+        require(machine_states(test)[mid]['status']=='Disponible' and sum(r['saldo'] for r in inventory(test,day))==100000 and not effective_loads(test))
+        rejected(lambda:cycle_cancel_groups(test,'PUC',mid,cycle,'QA','Repetición',ids))
+    check('Anulación integral: restitución, cierre y prevención de repetición',cancel_cycle)
     return checks
 
 
@@ -6635,7 +6770,7 @@ def live_guide(data):
         elif i>=4:
             st.button("Marcar como revisado",key="guide_review",on_click=guide_review,args=(i,),use_container_width=True)
         with st.expander('Autoprueba de controles Excellence'):
-            st.caption('Rev. 37 · Pruebas de lógica con datos ficticios. No certifican Google Sheets, concurrencia distribuida ni la interfaz móvil.')
+            st.caption('Rev. 38 · Pruebas de lógica con datos ficticios. No certifican Google Sheets, concurrencia distribuida ni la interfaz móvil.')
             if st.button('Ejecutar pruebas aisladas',key='oi_selftest'):
                 st.session_state['qa37_results']=excellence_self_test()
             checks=st.session_state.get('qa37_results',[])
