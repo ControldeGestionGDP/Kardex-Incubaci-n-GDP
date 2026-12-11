@@ -3665,6 +3665,67 @@ def allocate_preview(data,plans,wh=None,include_sublots=False):
     return out
 
 
+def plan_granja_key(r):
+    # Por partida, no solo por lote: el mismo número puede repetirse entre plantas/años.
+    return (r['planta'], r['fecha_carga'], r['fecha_postura'], r['base'], r['anio'], r.get('sufijo',''))
+
+
+def plan_granja_reference(data, r, index=None):
+    """Reutiliza granjas registradas; no inventa identidad PR a partir de la postura."""
+    external=external_reference(r['lote'])
+    if external: return (*external, 'San Fernando')
+    year,base,suffix=lot_parts(r['lote'])
+    explicit=f'{year}-{base}' if year else ''
+    posture=parse_date(r['fecha_postura'])
+    def candidates(records):
+        out=[]
+        for p in records:
+            if p.get('planta')!=r['planta']: continue
+            py,pb,ps=lot_parts(p.get('lote'))
+            iy,ib,_=lot_parts(p.get('lote_pr'))
+            if pb!=base or (ib and ib!=base) or (py and iy and py!=iy): continue
+            identity_year=iy or py
+            if year and identity_year and year!=identity_year: continue
+            pd= parse_date(p.get('fecha_postura'))
+            if not pd or pd>posture: continue
+            farm=txt(p.get('granja'))
+            if norm(farm) in ('','—','-','SIN IDENTIFICAR','SIN DATO','PENDIENTE','NO IDENTIFICADA','DESCONOCIDA','N/A','NONE','NAN'): farm=''
+            out.append((pd,ps,f'{identity_year}-{base}' if identity_year else '',farm))
+        return out
+    stock=candidates(data.get('partidas',[]))
+    history=candidates(data.get('planes',[]))
+    exact=[p for p in stock if p[0]==posture and p[1]==suffix]
+    # Un PR inferido de otro día no debe excluir partidas sin PR del stock real.
+    exact_ids={p[2] for p in exact}
+    known_ids=exact_ids-{''}
+    def resolve(group,source):
+        farms={norm(p[3]):p[3] for p in group if p[3]}
+        ids={p[2] for p in group if p[2]}
+        if len(farms)>1 or (not year and len(ids)>1):
+            return explicit,'','Referencias contradictorias · revisar'
+        if not farms: return None
+        pr=explicit or (next(iter(known_ids)) if len(known_ids)==1 and '' not in exact_ids else '')
+        return pr,next(iter(farms.values())),source
+    tiers=[(exact,'Stock · lote y postura'),
+           ([p for p in stock if p[0]==posture],'Stock · lote base y postura'),
+           ([p for p in stock if p[1]==suffix],'Historial de stock · lote'),
+           (stock,'Historial de stock · lote base'),
+           ([p for p in history if p[0]==posture and p[1]==suffix],'Programación anterior · lote y postura'),
+           (history,'Historial de programación · lote')]
+    for group,source in tiers:
+        result=resolve(group,source)
+        if result is not None: return result
+    opts=[(pr,farm) for pr,farm in (index or {}).get(base,[]) if (not year or pr.startswith(year+'-')) and txt(farm)]
+    # Maestro opcional: solo una referencia inequívoca; no se fuerza un año ambiguo.
+    opts=set(opts)
+    if len(opts)==1:
+        pr,farm=next(iter(opts))
+        if known_ids and pr not in known_ids: return explicit,'','Referencias contradictorias · revisar'
+        return (explicit or (pr if not exact or '' not in exact_ids else '')),farm,'Maestro de reproductoras'
+    if len(opts)>1: return explicit,'','Referencias contradictorias · revisar'
+    return explicit,'','Sin referencia registrada'
+
+
 def plan_groups(data,rows,resolved,filename,operator):
     if not operator.strip(): raise ValueError('Indica responsable de programación.')
     done=executed(data); grouped=defaultdict(list)
@@ -3673,7 +3734,7 @@ def plan_groups(data,rows,resolved,filename,operator):
     for (plant,day),items in grouped.items():
         prepared=[]
         for r in items:
-            pr,farm=resolved.get((r['base'],r['anio']),('',''))
+            pr,farm=resolved.get(plan_granja_key(r),resolved.get((r['base'],r['anio']),('','')))
             prepared.append(dict(planta=plant,fecha_carga=day,lote=r['lote'],lote_pr=pr,granja=farm,fecha_postura=r['fecha_postura'],edad_repro=r['edad_repro'],cantidad=r['cantidad'],incubadora=r['incubadora'],fila_excel=r['fila']))
         signature=stable('VER',plant,day,sorted([json.dumps({k:v for k,v in x.items() if k!='fila_excel'},sort_keys=True,ensure_ascii=False) for x in prepared]))
         old=[p for p in latest_plans(data,plant) if p['fecha_carga']==day]
@@ -3797,7 +3858,7 @@ def show_planning(data,scope,mode=None):
         mode=ui_choice('Proceso',['Importar programación','Seguimiento y carga real'],key='plan5_mode')
     if mode=='Importar programación':
         steps=st.empty(); import_steps60(steps,1)
-        file_intro60('Programación de carga','Excel de Planeamiento · hoja TD · XLSX o XLSM · Rev. 24')
+        file_intro60('Programación de carga','Excel de Planeamiento · hoja TD · XLSX o XLSM · Rev. 25')
         upload=st.file_uploader('PROGRAMACIÓN CARGA H.I. · hoja TD',type=['xlsx','xlsm'],key='plan24_file_'+str(st.session_state.get('confirm_epoch',0)))
         upload = practice_upload(upload, 'plan')
         if not upload:
@@ -3827,9 +3888,18 @@ def show_planning(data,scope,mode=None):
             return
         if any(r.get('fuente')=='caché TD' for r in rows):
             st.caption('Incluye datos de la caché guardada de TD. Las incubadoras fuera de la vista original quedan pendientes. Verifica que sea la versión vigente de Planeamiento.')
-        index=quality_widget('plan5',quiet=True) if any(not external_lot(r['lote']) for r in rows) else {}
-        resolved=choose_quality(rows,index,'plan5_q')
-        preview=[{**r,'lote_pr':resolved[(r['base'],r['anio'])][0],'granja':resolved[(r['base'],r['anio'])][1]} for r in rows]
+        refs={plan_granja_key(r):plan_granja_reference(data,r) for r in rows}
+        # No volver a solicitar el Excel de calidad si el sistema ya conoce las granjas.
+        missing=[r for r in rows if not refs[plan_granja_key(r)][1]]
+        if missing:
+            index=quality_widget('plan5',quiet=True)
+            for r in missing: refs[plan_granja_key(r)]=plan_granja_reference(data,r,index)
+        resolved={k:v[:2] for k,v in refs.items()}
+        preview=[{**r,'lote_pr':refs[plan_granja_key(r)][0],'granja':refs[plan_granja_key(r)][1],
+                  'Referencia granja':refs[plan_granja_key(r)][2]} for r in rows]
+        identified=sum(bool(r['granja']) for r in preview)
+        st.caption(f'Granjas identificadas: {identified} de {len(preview)} líneas · Cruce automático con datos del sistema.')
+        if identified<len(preview): st.caption('Las granjas sin referencia inequívoca quedan pendientes. No se asignarán por aproximación.')
         workflow_step('02','Validar','Revisa las fechas completas y el total de Planeamiento.')
         practice_hint('Comprueba las cantidades por lote. Guardar programación no descuenta HI, ni siquiera en la práctica.')
         a,b,c=st.columns(3); a.metric('HI programados',fmt(sum(r['cantidad'] for r in rows))); b.metric('Líneas',len(rows)); c.metric('Sin incubadora',sum(not r['incubadora'] for r in rows))
@@ -3846,7 +3916,13 @@ def show_planning(data,scope,mode=None):
         sure=st.checkbox('Confirmo que el archivo contiene la programación completa para las plantas y fechas elegidas; reemplaza la versión anterior de esos días si aún no hay ejecución.',key=confirm_key('plan5_sure',scope,digest,tuple(sorted({(r['planta'],r['fecha_carga'],r['fila']) for r in rows})),tuple(sorted(resolved.items())),operator))
         if st.button('Guardar programación (sin descontar stock)',type='primary',disabled=not sure or not operator.strip(),key='plan5_save',use_container_width=True):
             try:
-                fresh=read_fresh(); records=plan_groups(fresh,rows,resolved,upload.name,operator)
+                fresh=read_fresh()
+                for r in rows:
+                    k=plan_granja_key(r)
+                    current=plan_granja_reference(fresh,r)
+                    if (refs[k][2].startswith(('Stock','Historial','Programación anterior')) and current[:2]!=resolved[k]) or (current[1] and norm(current[1])!=norm(resolved[k][1])):
+                        raise ValueError('La referencia de granja cambió. Actualiza los datos y vuelve a revisar la programación.')
+                records=plan_groups(fresh,rows,resolved,upload.name,operator)
                 if records:
                     batch_write({'planes':records})
                 # Volver a la programación, nunca al importador ni a Incubadoras.
