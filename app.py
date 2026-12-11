@@ -5,7 +5,7 @@ No utiliza SQL. No sobrescribe hojas antiguas: crea cuatro hojas IT5_*.
 
 Integridad: movimientos inmutables, saldo derivado del kardex, escritura multihoja
 mediante Google Sheets spreadsheets.batchUpdate (appendCells), IDs idempotentes.
-Rev. 32 Excellence | Operational Intelligence. Barrera QA y diario IT5_Registro conservados.
+Rev. 34 Excellence | Operational Intelligence. Barrera QA y diario IT5_Registro conservados.
 No equivale a una BD transaccional: requiere que todos los escritores usen esta revisión.
 La concurrencia de la API y la recuperación deben probarse en una copia de producción.
 """
@@ -2446,6 +2446,17 @@ button:focus-visible, input:focus-visible, [role="combobox"]:focus-visible {outl
 /* Rev.32: indicadores visibles y controles nativos, sin iframe ni widgets ficticios. */
 .oi-limit{font-size:1.22rem;font-weight:750;color:#094780;margin:4px 0;}.oi-panel>small{color:#496b8c;font-size:.75rem;display:block;margin-top:9px;}.oi-bars{display:grid;gap:9px;margin-top:12px;}.oi-bar-row{display:grid;grid-template-columns:minmax(95px,1fr) minmax(40px,1.2fr) auto;align-items:center;gap:10px;font-size:.76rem;}.oi-track{height:8px;border-radius:999px;background:#e5edf5;overflow:hidden;min-width:0;}.oi-track>i{display:block;height:100%;background:#094780;border-radius:999px;}.oi-track>i.oi-orange{background:#ed701b;}.oi-age-head,.oi-age-row{display:grid;grid-template-columns:minmax(82px,1fr) minmax(48px,.65fr) minmax(28px,1fr) minmax(48px,.65fr);align-items:center;gap:9px;padding:8px 0;border-bottom:1px solid #edf1f5;font-size:.75rem;}.oi-age-head{color:#496b8c;font-size:.68rem;margin-top:12px;}.oi-age-row>span{display:flex;align-items:center;gap:5px;min-width:0;}.oi-age-row>span>i{width:8px;height:8px;border-radius:50%;flex:none;}.oi-age-row>b,.oi-age-head>span:last-child{text-align:right;font-variant-numeric:tabular-nums;}.oi-load-context{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;border:1px solid #d9e4ef;border-left:4px solid #ed701b;background:#fff;border-radius:12px;padding:12px 14px;color:#094780;}.oi-load-context>div{display:grid;gap:5px;min-width:0;}.oi-load-context small{font-size:.72rem;color:#496b8c;}.oi-load-context b{font-size:1rem;overflow-wrap:anywhere;}.oi-sim .oi-grid>div:first-child{background:#094780;color:white;}.oi-sim .oi-grid>div:first-child small{color:white;}
 @media(max-width:600px){.oi-age-head,.oi-age-row{gap:5px;font-size:.69rem;grid-template-columns:minmax(65px,1fr) minmax(40px,.7fr) minmax(22px,.65fr) minmax(40px,.7fr);}.oi-age-head{font-size:.63rem;}.oi-bar-row{grid-template-columns:minmax(68px,1fr) minmax(25px,.6fr) auto;gap:6px;font-size:.68rem;}.oi-load-context{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:10px;}.oi-load-context>div:first-child{grid-column:1/-1;}.oi-grid{grid-template-columns:repeat(2,minmax(0,1fr));}.oi-limit{font-size:1rem;}}
+/* Rev.34: rangos de antigüedad visibles junto a cada clasificación. */
+.oi-age-label{display:flex;flex-direction:column;gap:2px;min-width:0;line-height:1.25;overflow-wrap:anywhere;}.oi-age-label strong{font-weight:650;}.oi-age-label small{font-size:.68rem;color:#496b8c;}
+@media(max-width:600px){.oi-age-label small{font-size:.62rem;}.oi-age-label{gap:1px;}}
+/* Rev.33: agenda consolidada en la tarjeta operativa de Inicio. */
+.home-grid .activity-panel.home-pending{gap:12px;}
+.home-pending .activity-copy{flex:0;justify-content:flex-start;}
+.home-pending-list{display:grid;gap:8px;min-width:0;}
+.home-pending-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px;background:#f6f6f6;border-radius:10px;padding:11px 12px;min-width:0;color:#094780;}
+.home-pending-row>div{display:grid;gap:3px;min-width:0;}.home-pending-row small{font-size:.72rem;color:#496b8c;overflow-wrap:anywhere;}.home-pending-row b{font-size:.94rem;font-variant-numeric:tabular-nums;white-space:nowrap;}.home-pending-row strong{font-size:.86rem;overflow-wrap:anywhere;}.home-pending-row.is-overdue{border-left:3px solid #ed701b;}.home-pending-row.is-overdue small{color:#9a530e;}
+.home-pending-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:.81rem;color:#094780;padding:10px 0;border-top:1px solid #e4ebf3;}.home-pending-meta b{font-variant-numeric:tabular-nums;}.home-pending-note{font-size:.73rem;color:#496b8c;line-height:1.4;}.home-pending-progress{display:grid;gap:5px;}.home-pending-progress .activity-track{margin-top:3px;}.home-pending-progress small{font-size:.75rem;color:#496b8c;}
+@media(max-width:420px){.home-pending-row{padding:9px;gap:6px;}.home-pending-row b{font-size:.85rem;}.home-pending-row strong{font-size:.8rem;}}
 /* Rev.30 QA: espacio para la barra inferior y controles táctiles. */
 @media(max-width:900px){
  [data-testid="stMain"] .st-key-one_review_bar{left:max(12px,env(safe-area-inset-left,0px));right:max(12px,env(safe-area-inset-right,0px));box-sizing:border-box;}
@@ -4391,7 +4402,7 @@ def show_planning(data,scope,mode=None):
         mode=ui_choice('Proceso',['Importar programación','Seguimiento'],key='plan5_mode')
     if mode=='Importar programación':
         steps=st.empty(); import_steps60(steps,1)
-        file_intro60('Programación de carga','Excel de Planeamiento · hoja TD · XLSX o XLSM · Rev. 32')
+        file_intro60('Programación de carga','Excel de Planeamiento · hoja TD · XLSX o XLSM · Rev. 34')
         upload=st.file_uploader('PROGRAMACIÓN CARGA H.I. · hoja TD',type=['xlsx','xlsm'],key='plan24_file_'+str(st.session_state.get('confirm_epoch',0)))
         upload = practice_upload(upload, 'plan')
         if not upload:
@@ -4503,13 +4514,12 @@ def age_projection(data, pending, target):
     done=executed(data); today=now().date()
     levels=('Óptimo','Aceptable','Intermedio','Crítico','Sin datos')
     current={k:0 for k in levels}; future=dict(current); current_sum=future_sum=valid_now=valid_future=0; worsened=0
-    def level(d): return 'Sin datos' if d is None else 'Óptimo' if d<=7 else 'Aceptable' if d<=9 else 'Intermedio' if d<=12 else 'Crítico'
     for p in pending:
         q=max(0,number(p['cantidad'])-done[p['id_plan']]); a=storage_days(p.get('fecha_postura'),today); b=storage_days(p.get('fecha_postura'),target)
-        current[level(a)]+=q; future[level(b)]+=q
+        current[storage_level(a)]+=q; future[storage_level(b)]+=q
         if a is not None: current_sum+=a*q; valid_now+=q
         if b is not None: future_sum+=b*q; valid_future+=q
-        if a is not None and b is not None and a<13<=b: worsened+=q
+        if a is not None and b is not None and a<=STORAGE_INTERMEDIATE<b: worsened+=q
     return dict(current=current,future=future,now_avg=current_sum/valid_now if valid_now else None,weighted=future_sum/valid_future if valid_future else None,valid=valid_future,new_critical=worsened,qty=sum(future.values()),over=sum(future[k] for k in ('Aceptable','Intermedio','Crítico')),critical=future['Crítico'])
 
 
@@ -4542,10 +4552,11 @@ def capacity_sim_markup(sim):
 
 def age_projection_markup(m,target):
     colors={'Óptimo':'#16805a','Aceptable':'#094780','Intermedio':'#ed701b','Crítico':'#b42332','Sin datos':'#8492a3'}
+    ranges={'Óptimo':f'0–{STORAGE_GOAL} días','Aceptable':f'{STORAGE_GOAL+1}–{STORAGE_ACCEPTABLE} días','Intermedio':f'{STORAGE_ACCEPTABLE+1}–{STORAGE_INTERMEDIATE} días','Crítico':f'{STORAGE_INTERMEDIATE+1}+ días','Sin datos':'Sin fecha válida'}
     q=m['qty']; rows=[]
     for label,color in colors.items():
         a=m['current'][label]; b=m['future'][label]
-        rows.append(f'<div class="oi-age-row"><span><i style="background:{color}"></i>{label}</span><b>{fmt(a)}</b><div class="oi-track"><i style="background:{color};width:{100*b/q if q else 0:.3f}%"></i></div><b>{fmt(b)}</b></div>')
+        rows.append(f'<div class="oi-age-row"><span><i style="background:{color}"></i><span class="oi-age-label"><strong>{label}</strong><small>{ranges[label]}</small></span></span><b>{fmt(a)}</b><div class="oi-track"><i style="background:{color};width:{100*b/q if q else 0:.3f}%"></i></div><b>{fmt(b)}</b></div>')
     def avg(a): return '—' if a is None else f'{a:.1f} días'
     return '<div class="oi-panel"><div class="oi-title">Control de antigüedad · proyección</div><div class="oi-grid">'+''.join(f'<div><small>{html.escape(k)}</small><b>{html.escape(v)}</b></div>' for k,v in [('Hoy · promedio ponderado',avg(m['now_avg'])),('Al cargar · promedio ponderado',avg(m['weighted'])),('HI sobre 7 días',fmt(m['over'])),('Nuevos HI críticos',fmt(m['new_critical']))])+'</div><div class="oi-age-head"><span>Clasificación</span><span>Hoy HI</span><span>Proporción al cargar</span><span>HI al cargar</span></div>'+''.join(rows)+f'<small>Proyección al {target:%d/%m/%Y} · cantidades pendientes, no stock reservado.</small></div>'
 
@@ -4558,10 +4569,42 @@ def show_operational_analysis(data,plant,day,pending):
         st.caption(f"Libres hoy: {metrics['free']} · Transferencias previstas hasta la jornada: {metrics['forecast']} · Sin previsión fiable: {metrics['unknown']}.")
         if sim['minimum']>metrics['free']+metrics['forecast']: st.warning(f"Faltan al menos {sim['minimum']-metrics['free']-metrics['forecast']} incubadoras según esta simulación.")
         st.caption('Simulación independiente: no modifica el plan ni asigna máquinas. Las previsiones dependen de Nacedoras y no garantizan disponibilidad; no descuenta otras jornadas.')
+    if not pending:
+        st.info('No hay huevos pendientes de una jornada para proyectar la antigüedad.')
+        return
     projected=st.date_input('Fecha para proyectar antigüedad',value=target,min_value=now().date(),key=key+'_age_'+target.isoformat(),format='DD/MM/YYYY')
     if projected:
         m=age_projection(data,pending,projected); st.markdown(age_projection_markup(m,projected),unsafe_allow_html=True)
         if m['new_critical']: st.warning(f"{fmt(m['new_critical'])} HI pasarían a estado crítico (13+ días).")
+
+
+def show_simulators34(data,scope):
+    """Herramientas de consulta independientes del flujo de registro."""
+    header('Simuladores','Evalúa la capacidad de carga y anticipa la antigüedad de los HI sin modificar el inventario.')
+    plants=[p for p in PLANTAS if scope in ('REG',p)]
+    if not plants:
+        st.info('Selecciona una planta válida.'); return
+    plans=latest_plans(data,scope); done=executed(data)
+    pending=[p for p in plans if p['planta'] in plants and parse_date(p.get('fecha_carga')) and number(p['cantidad'])>done[p['id_plan']]]
+    preferred=st.session_state.get('unified_agenda')
+    default_plant=preferred[0] if preferred and preferred[0] in plants and any(p['planta']==preferred[0] for p in pending) else next((p for p in plants if any(r['planta']==p for r in pending)), 'PUC' if 'PUC' in plants else plants[0])
+    filters=st.columns(2,gap='small')
+    if len(plants)==1:
+        plant=plants[0]; filters[0].markdown('**Planta operativa**'); filters[0].caption(PLANTAS[plant])
+    else:
+        plant=filters[0].selectbox('Planta operativa',plants,index=plants.index(default_plant),format_func=PLANTAS.__getitem__,key=context_key('sim34_plant',scope,tuple(plants)))
+    dates=sorted({p['fecha_carga'] for p in pending if p['planta']==plant})
+    today=now().date().isoformat()
+    if dates:
+        default=preferred[1] if preferred and preferred[0]==plant and preferred[1] in dates else next((d for d in dates if d>=today),dates[-1])
+        day=filters[1].selectbox('Jornada pendiente',dates,index=dates.index(default),format_func=plan_day_label,key=context_key('sim34_day',plant,tuple(dates)))
+        selected=[p for p in pending if p['planta']==plant and p['fecha_carga']==day]
+    else:
+        day=today; selected=[]
+        filters[1].markdown('**Jornada pendiente**'); filters[1].caption('Sin programación pendiente')
+    if plant!='PUC':
+        st.caption('El simulador de capacidad fija de 84,480 HI corresponde exclusivamente a Pucacaca. La proyección de antigüedad aplica a la planta seleccionada.')
+    show_operational_analysis(data,plant,day,selected)
 
 
 def show_plan_followup26(data, scope):
@@ -4604,10 +4647,6 @@ def show_plan_followup26(data, scope):
     if total: st.progress(max(0.,min(1.,confirmed/total)),text=f'{confirmed/total:.1%} ejecutado · {len(selected)-len(pending)} de {len(selected)} líneas completas')
     if day>today:
         st.caption('Jornada futura · El plan no reserva ni descuenta huevos.')
-    if pending:
-        show_operational_analysis(data,plant,day,pending)
-
-
     if not pending:
         st.caption('Jornada completada.')
     else:
@@ -5504,6 +5543,39 @@ def home_report60(scope, day, mode, plants):
         st.session_state['final_plant']=plants[0]
 
 
+def home_pending_journeys(data, scope):
+    """Saldo pendiente por planta y jornada, solo de la última versión del plan."""
+    done=executed(data)
+    totals=defaultdict(int)
+    for p in latest_plans(data,scope):
+        qty=max(0,number(p['cantidad'])-done[p['id_plan']])
+        if qty:
+            totals[(p['planta'],p['fecha_carga'])]+=qty
+    return [(plant,d,qty) for (plant,d),qty in sorted(totals.items(),key=lambda x:(x[0][1],x[0][0]))]
+
+
+def home_pending_markup(data, scope, day, journeys, planned=0, confirmed=0, projection=''):
+    """Una sola tarjeta para agenda y avance; no se usa para consultas históricas."""
+    active=[m for m in data['maquinas'] if m.get('activo')=='SI' and scope in ('REG',m['id_planta'])]
+    states=machine_states(data)
+    free=sum(states[m['id_maquina']]['status']=='Disponible' for m in active)
+    rows=[]
+    for plant,d,qty in journeys[:4]:
+        overdue=d<day.isoformat()
+        status='Vencida' if overdue else 'Hoy' if d==day.isoformat() else 'Próxima carga'
+        rows.append(f'<div class="home-pending-row{" is-overdue" if overdue else ""}"><div><strong>{html.escape(display_date_short(d))}</strong><small>{html.escape(PLANTAS.get(plant,plant))} · {status}</small></div><b>{fmt(qty)} HI</b></div>')
+    more=len(journeys)-4
+    extra=f'<small class="home-pending-note">{more} jornada(s) adicional(es) · consulta Programación para verlas.</small>' if more>0 else ''
+    progress=''
+    if planned>0:
+        pct=100*confirmed/planned
+        progress=f'<div class="home-pending-progress"><div class="home-pending-meta"><span>Cumplimiento de hoy</span><b>{pct:.1f}%</b></div><small>{fmt(confirmed)} de {fmt(planned)} HI confirmados</small><div class="activity-track" role="progressbar" aria-label="Cumplimiento de hoy" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{pct:.1f}"><div style="width:{pct:.2f}%"></div></div></div>'
+    return (f'<section class="activity-panel home-pending"><div class="activity-head"><span class="activity-icon">{home_icon56("plan")}</span><strong class="activity-title">Jornadas pendientes</strong></div>'
+            f'<div class="home-pending-list">{"".join(rows)}{extra}</div>'
+            f'<div class="home-pending-meta"><span>Incubadoras disponibles hoy</span><b>{free} de {len(active)}</b></div>{progress}{projection}'
+            '<div class="activity-copy"><small>Consulta o registra la ejecución desde Cargas de incubación.</small></div></section>')
+
+
 def show_home_simple(data,scope):
     left,right=st.columns([2.6,1],gap='large')
     with left:
@@ -5525,28 +5597,16 @@ def show_home_simple(data,scope):
         title='Todo listo para comenzar' if not inv and not moves else 'Sin programación para esta fecha'
         detail='Importa el stock y la programación, o selecciona una fecha con registros.' if not inv and not moves else 'Puedes importar un plan cuando lo recibas.'
         activity=f'<section class="activity-panel"><div class="activity-head"><span class="activity-icon">{home_icon56("activity")}</span><strong class="activity-title">{title}</strong></div><div class="activity-copy"><small>{detail}</small></div></section>'
-    if planned>0 and not any(r['saldo']<0 for r in inv):
-        activity=activity.removesuffix('</section>')+projection_markup(stock_projection(data,plans,day,stock))+'</section>'
-    if day==now().date() and not planned:
-        done=executed(data)
-        future=[p for p in latest_plans(data,scope) if number(p['cantidad'])>done[p['id_plan']]]
-        if future:
-            next_day=min(p['fecha_carga'] for p in future)
-            next_qty=sum(number(p['cantidad'])-done[p['id_plan']] for p in future if p['fecha_carga']==next_day)
-            active=[m for m in data['maquinas'] if m.get('activo')=='SI' and scope in ('REG',m['id_planta'])]
-            states=machine_states(data); free=sum(states[m['id_maquina']]['status']=='Disponible' for m in active)
-            activity=f'<section class="activity-panel"><div class="activity-head"><span class="activity-icon">{home_icon56("plan")}</span><strong class="activity-title">Jornada pendiente</strong></div><div class="ex-home-lines"><div><span>Fecha programada</span><b>{html.escape(display_date_short(next_day))}</b></div><div><span>HI pendientes</span><b>{fmt(next_qty)}</b></div><div><span>Incubadoras disponibles hoy</span><b>{free} de {len(active)}</b></div></div><div class="activity-copy"><small>Consulta o registra la ejecución desde Cargas de incubación.</small></div></section>'
+    projection=projection_markup(stock_projection(data,plans,day,stock)) if planned>0 and not any(r['saldo']<0 for r in inv) else ''
+    journeys=home_pending_journeys(data,scope) if day==now().date() else []
+    if journeys:
+        activity=home_pending_markup(data,scope,day,journeys,planned,confirmed,projection)
+    elif projection:
+        activity=activity.removesuffix('</section>')+projection+'</section>'
     alert_totals=storage_alert_totals(inv)
     cards.extend([activity,regional_panel60(summary['regional'],scope,alert_totals,inv)])
     st.markdown('<div class="home-dashboard"><div class="home-grid">'+''.join(cards)+'</div></div>',unsafe_allow_html=True)
     if any(r['saldo']<0 for r in inv): st.error('Hay saldos negativos. Revisa Auditoría antes de registrar nuevas operaciones.')
-    if day==now().date():
-        done=executed(data); pending_plans=[p for p in latest_plans(data,scope) if number(p['cantidad'])>done[p['id_plan']]]
-        agenda=[]
-        for plant, d in sorted({(p['planta'],p['fecha_carga']) for p in pending_plans},key=lambda k:(k[1],k[0]))[:4]:
-            qty=sum(number(p['cantidad'])-done[p['id_plan']] for p in pending_plans if p['planta']==plant and p['fecha_carga']==d)
-            agenda.append(f'<div><small>{html.escape(PLANTAS[plant])} · {html.escape(display_date_short(d))}{" · Vencida" if d<day.isoformat() else ""}</small><b>{fmt(qty)} HI</b></div>')
-        if agenda: st.markdown('<div class="oi-panel"><div class="oi-title">Agenda pendiente</div><div class="oi-grid">'+''.join(agenda)+'</div></div>',unsafe_allow_html=True)
     storage_alerts(inv, totals=alert_totals, include_age=False)
     pending=pending_transfer_lines(data,day,scope)
     if pending: st.warning(f'{fmt(sum(r["pendiente"] for r in pending))} HI en tránsito, pendientes de recepción.')
@@ -6161,7 +6221,7 @@ def main():
             st.session_state['refresh_requested']=True
         with st.expander('Más herramientas',expanded=False):
             st.caption('Los guardados se validan de forma conjunta antes de registrar.')
-            for label in ['Catálogos y reglas','Auditoría','Trazabilidad']:
+            for label in ['Simuladores','Catálogos y reglas','Auditoría','Trazabilidad']:
                 st.button(label,key='admin_'+label,use_container_width=True,on_click=set_admin,args=(label,))
         if practice_active():
             st.button('Cerrar manual en vivo',key='guide_sidebar_close',on_click=guide_close,use_container_width=True)
@@ -6235,6 +6295,7 @@ def main():
         if admin:
             st.button('← Volver al inicio',on_click=go_page,args=('Inicio',))
             if admin=='Catálogos y reglas': show_catalogs(data,scope)
+            elif admin=='Simuladores': show_simulators34(data,scope)
             elif admin=='Auditoría': show_audit(data,scope)
             elif admin=='Trazabilidad': show_trace(data,scope)
             elif admin=='Movimientos de inventario':
