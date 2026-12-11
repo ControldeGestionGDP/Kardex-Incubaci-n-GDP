@@ -5,7 +5,7 @@ No utiliza SQL. No sobrescribe hojas antiguas: crea cuatro hojas IT5_*.
 
 Integridad: movimientos inmutables, saldo derivado del kardex, escritura multihoja
 mediante Google Sheets spreadsheets.batchUpdate (appendCells), IDs idempotentes.
-Rev. 30 QA: barrera compartida mediante rangos con nombre y diario en IT5_Registro.
+Rev. 31 Excellence | Operational Intelligence. Barrera QA y diario IT5_Registro conservados.
 No equivale a una BD transaccional: requiere que todos los escritores usen esta revisión.
 La concurrencia de la API y la recuperación deben probarse en una copia de producción.
 """
@@ -487,6 +487,69 @@ def effective_loads(data, cutoff=None):
 MACHINE_EVENT = 'CICLO_INCUBADORA_V1'
 
 
+PUC_FORECAST = 'PUC_PREVISION_CICLO_V1'
+PUC_SANITARY = 'SANITARIO'
+PUC_EXISTING = 'OCUPACION_EXISTENTE'
+
+
+def puc_forecast(data, mid, state):
+    """Última previsión explícita del ciclo actual; nunca modifica disponibilidad."""
+    if state.get('status') not in ('Ocupada','Sanitaria'): return {}
+    target=state.get('origin_cycle',state.get('cycle'))
+    result={}
+    for r in data.get('parametros',[]):
+        if r.get('clave')!=PUC_FORECAST or r.get('planta')!='PUC': continue
+        e=json.loads(r['valor'])
+        if e.get('machine')==mid and e.get('cycle')==target:
+            result={**e,'id':r['id_parametro']}
+    return result
+
+
+def puc_ready_estimate(data, mid, state):
+    if state['status']=='Disponible': return now().date()
+    forecast=puc_forecast(data,mid,state)
+    if state['status']=='Sanitaria':
+        start=state.get('day'); days=state.get('sanitary_days')
+    else:
+        start=parse_date(forecast.get('finish')); days=forecast.get('sanitary_days')
+    if start is None or days is None: return None
+    return start+timedelta(days=days)
+
+
+def puc_forecast_row(mid,state,finish,days,operator,previous=''):
+    return fields('parametros',dict(id_parametro=uid('PREV'),planta='PUC',clave=PUC_FORECAST,
+        valor=json.dumps(dict(machine=mid,cycle=state.get('origin_cycle',state['cycle']),finish=finish.isoformat() if finish else '',sanitary_days=days,previous=previous)),responsable=operator,creado_en=stamp()))
+
+
+def puc_validate_forecasts(data, groups):
+    rows=[r for r in groups.get('parametros',[]) if r.get('clave')==PUC_FORECAST]
+    if not rows: return
+    states=machine_states(data); seen=set()
+    for r in rows:
+        e=json.loads(r['valor']); mid=e.get('machine'); state=states.get(mid,{})
+        if r.get('planta')!='PUC' or mid in seen or not txt(r.get('responsable')) or not any(m['id_maquina']==mid for m in active_machines(data,'PUC')) or state.get('status')!='Ocupada' or e.get('cycle')!=state.get('cycle'):
+            raise ValueError('La previsión solo aplica a un ciclo ocupado vigente de Pucacaca.')
+        if e.get('previous','')!=puc_forecast(data,mid,state).get('id',''): raise ValueError('La previsión cambió. Actualiza antes de guardar.')
+        finish=parse_date(e.get('finish')); days=e.get('sanitary_days')
+        if (e.get('finish') and (not finish or (state.get('day') and finish<state['day']))) or (days is not None and (type(days) is not int or not 0<=days<=90)):
+            raise ValueError('Fecha de fin de ciclo o duración de vacío inválida (0 a 90 días).')
+        seen.add(mid)
+
+
+def puc_existing_event(mid,day,operator,reason,expected=''):
+    # Sin fecha conocida, bloquear físicamente sin inventar inicio ni movimientos.
+    r=machine_event_row('PUC',mid,PUC_EXISTING,day or now().date(),operator,doc=reason,expected=expected)
+    if day is None:
+        e=json.loads(r['valor']); e['day']=''; r['valor']=json.dumps(e)
+    return r
+
+
+def puc_sanitary_event(mid,state,day,operator,days):
+    r=machine_event_row('PUC',mid,PUC_SANITARY,day,operator,expected=state['cycle'])
+    e=json.loads(r['valor']); e['sanitary_days']=days; r['valor']=json.dumps(e)
+    return r
+
+
 def machine_states(data):
     """Estado actual por código real. Eventos explícitos prevalecen sobre el historial legado."""
     states = {m['id_maquina']: dict(status='Disponible', day=None, cycle='', doc='', operator='')
@@ -504,9 +567,13 @@ def machine_states(data):
         event = json.loads(row['valor'])
         mid = event['machine']
         if mid not in states: continue
-        states[mid] = dict(status='Ocupada' if event['action']=='CARGA' else 'Disponible',
-                           day=parse_date(event['day']), cycle=row['id_parametro'],
-                           doc=event.get('doc',''), operator=row.get('responsable',''))
+        action=event['action']
+        previous=states[mid]
+        status='Ocupada' if action in ('CARGA',PUC_EXISTING) else 'Sanitaria' if action==PUC_SANITARY else 'Disponible'
+        states[mid] = dict(status=status, day=parse_date(event['day']), cycle=row['id_parametro'],
+                            doc=event.get('doc',''), operator=row.get('responsable',''))
+        if action==PUC_SANITARY:
+            states[mid].update(origin_cycle=previous.get('cycle'),sanitary_days=event.get('sanitary_days'))
     return states
 
 
@@ -547,13 +614,24 @@ def validate_machine_lifecycle(data, groups):
         e=json.loads(r['valor']); mid=e['machine']; state=states.get(mid)
         if mid in seen: raise ValueError('Ciclo de incubadora duplicado.')
         seen.add(mid)
-        if e['action']=='LIBERACION':
-            if mid in incoming or not state or state['status']!='Ocupada' or state['cycle']!=e['expected']:
-                raise ValueError(f'El estado de {mid} cambió. Actualiza antes de liberar.')
-            if not any(m['id_maquina']==mid for m in active_machines(data,r['planta'])) or not txt(r['responsable']):
-                raise ValueError('Incubadora activa y responsable obligatorios.')
-            day=parse_date(e['day'])
-            if not day or day!=now().date() or (state['day'] and day<state['day']): raise ValueError('La liberación debe confirmarse en la fecha actual.')
+        action=e['action']; plant=r['planta']; day=parse_date(e.get('day'))
+        if not state or mid in incoming or not txt(r.get('responsable')) or not any(m['id_maquina']==mid for m in active_machines(data,plant)):
+            raise ValueError('Incubadora activa y responsable obligatorios; revisa la operación.')
+        if action==PUC_EXISTING:
+            if plant!='PUC' or state['status']!='Disponible' or state['cycle']!=e.get('expected','') or (e.get('day') and (not day or day>now().date() or (state.get('day') and day<state['day']))) or not txt(e.get('doc')):
+                raise ValueError('Ocupación existente inválida. Solo una máquina disponible de Pucacaca, con fecha y sustento.')
+        elif action==PUC_SANITARY:
+            days=e.get('sanitary_days')
+            if plant!='PUC' or state['status']!='Ocupada' or state['cycle']!=e.get('expected') or day!=now().date() or (state.get('day') and day<state['day']) or type(days) is not int or not 0<=days<=90:
+                raise ValueError('No se puede iniciar el vacío sanitario. Revisa ciclo, fecha y duración.')
+        elif action=='LIBERACION':
+            allowed='Sanitaria' if plant=='PUC' else 'Ocupada'
+            if state['status']!=allowed or state['cycle']!=e.get('expected'):
+                raise ValueError(f'El estado de {mid} cambió o falta iniciar el vacío sanitario.')
+            if day!=now().date() or (state['day'] and day<state['day']): raise ValueError('La liberación debe confirmarse en la fecha actual.')
+            if plant=='PUC':
+                ready=puc_ready_estimate(data,mid,state)
+                if ready is None or day<ready: raise ValueError('El periodo de vacío sanitario aún no ha terminado.')
         else:
             raise ValueError('Evento de incubadora no permitido como operación independiente.')
 
@@ -757,6 +835,7 @@ def validate_refined_parameters(data,groups):
 
 def smart_validate_write(data, groups):
     validate_refined_parameters(data,groups)
+    puc_validate_forecasts(data,groups)
     # Revalidar en la sección crítica todas las salidas de inventario, incluso manuales.
     incoming_plans=groups.get('planes',[])
     if incoming_plans:
@@ -2332,6 +2411,10 @@ button:focus-visible, input:focus-visible, [role="combobox"]:focus-visible {outl
 .ex-home-lines{display:grid;gap:0;margin-top:8px;}.ex-home-lines>div{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid #e4ebf3;font-size:.82rem;flex-wrap:wrap;}.ex-home-lines>div:last-child{border:0;}.ex-home-lines b{font-variant-numeric:tabular-nums;}
 .ex-timeline{display:grid;gap:0;border:1px solid #d9e4ef;border-radius:14px;padding:6px 16px;background:#fff;}.ex-event{display:grid;grid-template-columns:12px minmax(0,1fr) auto;align-items:start;gap:12px;position:relative;padding:14px 0;color:#094780;}.ex-event:not(:last-child):after{content:"";position:absolute;left:5px;top:27px;bottom:-14px;border-left:1px solid #d9e4ef;}.ex-event>i{width:10px;height:10px;background:#094780;border-radius:50%;margin-top:6px;z-index:1;}.ex-event.ex-out>i{background:#ed701b;}.ex-event b,.ex-event strong{font-size:.88rem;}.ex-event small{display:block;font-size:.72rem;color:#496b8c;overflow-wrap:anywhere;}.ex-event-value{text-align:right;}.ex-event.ex-out strong{color:#a75b0b;}
 @media(max-width:420px){.ex-event{grid-template-columns:10px minmax(0,1fr);gap:6px 9px;}.ex-event-value{grid-column:2;text-align:left;}.ex-timeline{padding:5px 10px;}.ex-event:not(:last-child):after{left:4px;}}
+/* Rev.31: Operational Intelligence, mismos tokens corporativos. */
+.oi-panel{border:1px solid #d9e4ef;background:white;border-radius:14px;padding:14px 16px;margin:8px 0;color:#094780;min-width:0;}
+.oi-title{font-size:.88rem;font-weight:700;margin-bottom:8px;}.oi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:10px;}.oi-grid>div{background:#f6f6f6;border-radius:9px;padding:10px 12px;min-width:0;display:grid;gap:4px;}.oi-grid small{font-size:.72rem;color:#496b8c;overflow-wrap:anywhere;}.oi-grid b{font-size:1.12rem;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;}.inc-machine-tile.inc-sanitary{background:#fff8f2;}.inc-sanitary .ex-machine-status{color:#a75b0b;}.inc-sanitary .ex-machine-status i{background:#ed701b;}
+@media(max-width:600px){.oi-panel{padding:11px;}.oi-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;}.oi-grid>div{padding:9px;}.oi-grid b{font-size:1rem;}}
 /* Rev.30 QA: espacio para la barra inferior y controles táctiles. */
 @media(max-width:900px){
  [data-testid="stMain"] .st-key-one_review_bar{left:max(12px,env(safe-area-inset-left,0px));right:max(12px,env(safe-area-inset-right,0px));box-sizing:border-box;}
@@ -2751,13 +2834,12 @@ def unified_moves(data,lines,plant,wh,actual,mid,plan_day,doc,operator,obs='', *
 
 
 def unified_plan_risk(data,moves,plant,actual):
-    consumed={r['id_partida'] for r in moves}
-    parts=[r for r in data['partidas'] if r['id_partida'] in consumed]
     done=executed(data)
-    plans=[p for p in latest_plans(data,plant) if p['fecha_carga']>=actual.isoformat() and number(p['cantidad'])>done[p['id_plan']] and any(plan_matches(r,p) for r in parts)]
+    plans=[p for p in latest_plans(data,plant) if number(p['cantidad'])>done[p['id_plan']]]
     if not plans: return 0
-    before=sum(r['Faltante simulado'] for r in allocate_preview(data,plans))
-    after=sum(r['Faltante simulado'] for r in allocate_preview({**data,'movimientos':data['movimientos']+moves},plans))
+    # El stock vigente se comparte entre jornadas vencidas y futuras.
+    before=sum(r['Faltante simulado'] for r in allocate_preview(data,plans,available_at=now().date()))
+    after=sum(r['Faltante simulado'] for r in allocate_preview({**data,'movimientos':data['movimientos']+moves},plans,available_at=now().date()))
     return max(0,after-before)
 
 
@@ -2880,7 +2962,7 @@ def show_loads(data, scope):
     if requested_day and requested_day not in days:
         st.caption('La jornada de origen ya no tiene pendientes. Puedes elegir otra jornada o una carga adicional.')
     if days:
-        default=requested_day if requested_day in days else fecha.isoformat() if fecha.isoformat() in days else None
+        default=requested_day if requested_day in days else fecha.isoformat() if fecha.isoformat() in days else next((d for d in days if d<fecha.isoformat()),None)
         choices=[None]+days
         plan_day=st.selectbox('Programación vinculada',choices,index=choices.index(default),format_func=lambda d:plan_day_label(d) if d else 'Sin programación (carga adicional)',key=formkey+'_plan')
     if plan_day:
@@ -4065,14 +4147,15 @@ def plan_matches(p,plan,include_sublots=False):
     return not planpr or ppr==planpr
 
 
-def allocate_preview(data,plans,wh=None,include_sublots=False):
+def allocate_preview(data,plans,wh=None,include_sublots=False, *, available_at=None):
     """Simulación secuencial, no reserva. No reutiliza HI para varias líneas."""
     used=defaultdict(int); out=[]; done=executed(data)
     bydate={}
     for r in sorted(plans,key=lambda x:(x['fecha_carga'],number(x.get('fila_excel')),x.get('id_plan',''))):
         day=parse_date(r['fecha_carga']); pending=max(0,number(r['cantidad'])-done[r.get('id_plan','')]); need=pending
-        if day not in bydate: bydate[day]=inventory(data,min(day,now().date()))
-        options=[p for p in bydate[day] if (not wh or p['almacen']==wh) and plan_matches(p,r,include_sublots)]
+        cut=available_at if available_at is not None else min(day,now().date())
+        if cut not in bydate: bydate[cut]=inventory(data,cut)
+        options=[p for p in bydate[cut] if (not wh or p['almacen']==wh) and plan_matches(p,r,include_sublots)]
         # Si más de una identidad (o conocida y desconocida) no sugerir mezcla automática.
         identities={txt(p.get('lote_pr')) or lot_parts(p['lote'])[0] or '?' for p in options if p['saldo']>0}
         if len(identities)>1 and not r.get('lote_pr'): options=[]
@@ -4384,6 +4467,29 @@ def plan_followup_rows26(plans, done, day, availability=None):
     return out
 
 
+def operational_plan_metrics(data,plant,day,pending):
+    due=parse_date(day); today=now().date(); done=executed(data)
+    qty=sum(max(0,number(p['cantidad'])-done[p['id_plan']]) for p in pending)
+    ages=[(storage_days(p.get('fecha_postura'),max(today,due)),max(0,number(p['cantidad'])-done[p['id_plan']])) for p in pending]
+    valid=sum(q for d,q in ages if d is not None); weighted=sum(d*q for d,q in ages if d is not None)/valid if valid else None
+    result=dict(qty=qty,over=sum(q for d,q in ages if d is not None and d>7),critical=sum(q for d,q in ages if d is not None and d>=13),valid=valid,weighted=weighted)
+    if plant=='PUC':
+        states=machine_states(data); machines=active_machines(data,plant)
+        free=sum(states[m['id_maquina']]['status']=='Disponible' for m in machines)
+        estimates=[puc_ready_estimate(data,m['id_maquina'],states[m['id_maquina']]) for m in machines if states[m['id_maquina']]['status']!='Disponible']
+        forecast=sum(d is not None and today<=d<=due for d in estimates) if due>today else 0
+        result.update(minimum=math.ceil(qty/PUC_CAPACITY),free=free,forecast=forecast,unknown=sum(d is None or d<today for d in estimates))
+    return result
+
+
+def operational_plan_markup(m,plant):
+    items=[]
+    if plant=='PUC':
+        items.extend([('Máquinas mín. teóricas',str(m['minimum'])),('Libres hoy',str(m['free'])),('Liberación prevista adicional',str(m['forecast']))])
+    items.extend([('Días alm. ponderados',f"{m['weighted']:.1f}" if m['weighted'] is not None else '—'),('HI sobre 7 días',fmt(m['over'])),('HI críticos (13+)',fmt(m['critical']))])
+    return '<div class="oi-panel"><div class="oi-title">Previsión de jornada</div><div class="oi-grid">'+''.join(f'<div><small>{html.escape(k)}</small><b>{html.escape(v)}</b></div>' for k,v in items)+'</div></div>'
+
+
 def show_plan_followup26(data, scope):
     plans=latest_plans(data,scope)
     if not plans:
@@ -4424,6 +4530,12 @@ def show_plan_followup26(data, scope):
     if total: st.progress(max(0.,min(1.,confirmed/total)),text=f'{confirmed/total:.1%} ejecutado · {len(selected)-len(pending)} de {len(selected)} líneas completas')
     if day>today:
         st.caption('Jornada futura · El plan no reserva ni descuenta huevos.')
+    if pending:
+        metrics=operational_plan_metrics(data,plant,day,pending)
+        st.markdown(operational_plan_markup(metrics,plant),unsafe_allow_html=True)
+        st.caption('Antigüedad al día previsto (o al día actual si venció). Solo cantidades pendientes; sin fecha válida: '+fmt(metrics['qty']-metrics['valid'])+' HI.')
+        if plant=='PUC':
+            st.caption('Capacidad teórica, no asignación ni reserva. Liberaciones previstas sujetas a confirmación física; no incluye consumos de otras jornadas.'+(f" {metrics['unknown']} máquinas sin fecha confiable." if metrics['unknown'] else ''))
     if not pending:
         st.caption('Jornada completada.')
     else:
@@ -4431,7 +4543,9 @@ def show_plan_followup26(data, scope):
         st.caption(f'{free} incubadoras libres · Registra la carga desde su máquina.')
         st.button('Ir a incubadoras',type='primary',key=context_key('plan26_start',plant,day),on_click=plan26_open_machines,args=(plant,day),use_container_width=True)
     with st.expander('Detalle de la jornada'):
-        availability=allocate_preview(data,selected,include_sublots=False)
+        ordered=sorted(plans,key=lambda x:(x['fecha_carga'],number(x.get('fila_excel')),x.get('id_plan','')))
+        all_availability=allocate_preview(data,ordered,available_at=now().date())
+        availability=[a for p,a in zip(ordered,all_availability) if p['fecha_carga']==day]
         detail=plan_followup_rows26(selected,done,day,availability)
         # El faltante se muestra una sola vez en el mismo detalle; no es una reserva.
         shortage=sum(r['Faltante estimado HI'] for r in detail)
@@ -4439,7 +4553,7 @@ def show_plan_followup26(data, scope):
             st.warning(f'{fmt(shortage)} HI de faltante estimado en esta jornada. Revisa el stock antes de cargar.')
         else:
             st.caption('Sin faltantes estimados en esta jornada.')
-        st.caption('Estimación al corte disponible; no reserva huevos ni considera futuras recepciones.')
+        st.caption('Estimación del stock actual compartido entre jornadas, en orden de fecha; no reserva ni considera futuras recepciones.')
         frame(detail,min(420,80+len(detail)*35))
         csv_download('Descargar seguimiento',detail,'programacion_seguimiento.csv')
 
@@ -4877,7 +4991,7 @@ def incubation_history(data, mid):
         e=json.loads(r['valor'])
         if e.get('machine')!=mid: continue
         if e.get('action')=='CARGA': tracked.add((e.get('day'),norm(e.get('doc'))))
-        rows.append((e.get('day',''),r.get('creado_en',''), 'Carga confirmada' if e.get('action')=='CARGA' else 'Liberación confirmada', e.get('doc',''),r.get('responsable','')))
+        rows.append((e.get('day',''),r.get('creado_en',''), {'CARGA':'Carga confirmada',PUC_EXISTING:'Ocupación física registrada',PUC_SANITARY:'Inicio de vacío sanitario','LIBERACION':'Liberación confirmada'}.get(e.get('action'),'Evento de ciclo'), e.get('doc',''),r.get('responsable','')))
     legacy={}
     for m in data['movimientos']:
         if m['tipo']!='CARGA' or m.get('id_maquina')!=mid or norm(m.get('causa'))=='CORRECCION DE CARGA': continue
@@ -4901,18 +5015,24 @@ def incubation_open_load(plant, mid):
 
 def incubation_tile_markup(data,plant,mid,cycle,qty,selected_now=False):
     is_busy=cycle['status']=='Ocupada'
+    sanitary=cycle['status']=='Sanitaria'
     selection='<span class="inc-selection-label">✓ Seleccionada</span>' if selected_now else ''
     days=(now().date()-cycle['day']).days if is_busy and cycle.get('day') else None
     extra=(f'<strong>{fmt(qty)+" HI" if qty is not None else "HI sin dato"}</strong><span>{str(days)+" días transcurridos" if days is not None and days>=0 else "Fecha sin dato"}</span>' if is_busy else '<strong>Lista para cargar</strong>')
+    if sanitary: extra='<strong>Vacío sanitario</strong><span>Sin carga habilitada</span>'
     cap=machine_capacity(data,plant,mid)
-    if cap:
+    if cap and not sanitary:
         extra+=capacity_markup(qty,cap,True) if is_busy and qty is not None else f'<span>Capacidad: {fmt(cap)} HI</span>'
-    estimate=cycle_estimate(data,plant,cycle) if is_busy else None
+    estimate=cycle_estimate(data,plant,cycle) if is_busy and plant!='PUC' else None
     cycle_ui=''
     if estimate:
         label=f"{estimate['remaining']} días restantes est." if estimate['remaining'] else 'Revisar liberación física'
         cycle_ui=f'<div class="refined-cycle-track" role="progressbar" aria-label="Avance estimado" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{estimate["progress"]*100:.1f}"><i style="width:{estimate["progress"]*100:.2f}%"></i></div><span>{label}</span>'
-    return f'<div class="inc-machine-tile {"inc-busy" if is_busy else "inc-free"} {"inc-selected" if selected_now else ""}"><div class="inc-selection-line">{selection}</div>{incubation_icon(is_busy)}<b>{html.escape(mid)}</b><small class="ex-machine-status"><i></i>{"En incubación" if is_busy else "Disponible"}</small><div class="inc-flow-meta">{extra}<div class="ex-cycle-line">{cycle_ui}</div></div></div>'
+    if plant=='PUC' and (is_busy or sanitary):
+        forecast=puc_ready_estimate(data,mid,cycle)
+        label=('Disponible est. '+forecast.strftime('%d/%m/%Y') if forecast and forecast>now().date() else 'Verificar condición física' if forecast else 'Previsión por completar')
+        cycle_ui=f'<span>{html.escape(label)}</span>'
+    return f'<div class="inc-machine-tile {"inc-sanitary" if sanitary else "inc-busy" if is_busy else "inc-free"} {"inc-selected" if selected_now else ""}"><div class="inc-selection-line">{selection}</div>{incubation_icon(is_busy)}<b>{html.escape(mid)}</b><small class="ex-machine-status"><i></i>{"Vacío sanitario" if sanitary else "En incubación" if is_busy else "Disponible"}</small><div class="inc-flow-meta">{extra}<div class="ex-cycle-line">{cycle_ui}</div></div></div>'
 
 
 def show_machine_availability(data, scope):
@@ -4930,12 +5050,14 @@ def show_machine_availability(data, scope):
         st.caption(f'Jornada seleccionada: {display_date_short(plan_context[1])} · Se propondrá al pulsar Cargar.')
     if not machines:
         empty_state('Sin incubadoras configuradas','Agrega las máquinas reales de esta planta en Catálogos y reglas.'); return
-    n=len(machines); busy=sum(states[m['id_maquina']]['status']=='Ocupada' for m in machines); pct=100*busy/n
-    st.markdown('<div class="inc-kpis">'+home_metric56('plant','Incubadoras',n,PLANTAS[plant],'kpi-main')+home_metric56('confirm','Disponibles',n-busy,'Listas para cargar')+home_metric56('age','En incubación',busy,'Ciclos activos','kpi-accent')+'</div>',unsafe_allow_html=True)
+    n=len(machines); busy=sum(states[m['id_maquina']]['status']=='Ocupada' for m in machines); sanitary=sum(states[m['id_maquina']]['status']=='Sanitaria' for m in machines); free=n-busy-sanitary; pct=100*(busy+sanitary)/n
+    st.markdown('<div class="inc-kpis">'+home_metric56('plant','Incubadoras',n,PLANTAS[plant],'kpi-main')+home_metric56('confirm','Disponibles',free,'Listas para cargar')+home_metric56('age','En incubación',busy,(f'{sanitary} en vacío sanitario' if plant=='PUC' else 'Ciclos activos'),'kpi-accent')+'</div>',unsafe_allow_html=True)
     st.markdown(f'<div class="inc-occupancy"><div><b>Ocupación de planta</b><strong>{pct:.1f}%</strong></div><div class="inc-track" role="progressbar" aria-label="Ocupación de planta" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{pct:.1f}"><i style="width:{pct:.6f}%"></i></div></div>',unsafe_allow_html=True)
-    labels={'Todas':f'Todas ({n})','Libres':f'Libres ({n-busy})','Ocupadas':f'Ocupadas ({busy})'}
+    labels={'Todas':f'Todas ({n})','Libres':f'Libres ({free})','Ocupadas':f'Ocupadas ({busy})'}
+    if plant=='PUC': labels['Sanitaria']=f'Vacío sanitario ({sanitary})'
+    if plant=='PUC': show_puc_existing(data,machines,states)
     view=ui_choice('Estado de incubadora',list(labels),format_func=labels.__getitem__,key=context_key('inc_filter',plant),show_label=False)
-    visible=[m for m in machines if view=='Todas' or (states[m['id_maquina']]['status']=='Ocupada')==(view=='Ocupadas')]
+    visible=[m for m in machines if view=='Todas' or states[m['id_maquina']]['status']=={'Libres':'Disponible','Ocupadas':'Ocupada','Sanitaria':'Sanitaria'}.get(view)]
     if not visible:
         empty_state('Sin incubadoras '+('ocupadas' if view=='Ocupadas' else 'disponibles'),'Selecciona Todas para consultar el catálogo completo.'); return
     pick_key=context_key('inc_selected',plant)
@@ -4975,7 +5097,7 @@ def show_machine_availability(data, scope):
     for offset in range(0,len(visible),6):
         row=st.columns(6,gap='small')
         for col,m in zip(row,visible[offset:offset+6]):
-            mid=m['id_maquina']; is_busy=states[mid]['status']=='Ocupada'
+            mid=m['id_maquina']; is_busy=states[mid]['status']!='Disponible'
             with col:
                 selected_now=mid==selected
                 card_kind='selected' if selected_now else 'busy' if is_busy else 'free'
@@ -5015,8 +5137,69 @@ def show_incubation_history(data,mid):
     if len(history)>30: st.caption('Se muestran los últimos 30 eventos. Consulta el Kardex para los movimientos de carga.')
 
 
+def show_puc_existing(data,machines,states):
+    free=[m['id_maquina'] for m in machines if states[m['id_maquina']]['status']=='Disponible']
+    if not free: return
+    with st.expander('Regularizar ocupación física existente (solo Pucacaca)'):
+        st.caption('Solo para máquinas que ya tienen huevos físicamente y cuya carga no fue registrada en IncubaTrack. No crea ni descuenta HI; concilia el stock por separado.')
+        mid=st.selectbox('Incubadora ocupada físicamente',free,index=None,placeholder='Selecciona',key='puc_existing_mid')
+        if mid is None: return
+        state=states[mid]; k=context_key('puc_existing',mid,state['cycle'])
+        day=st.date_input('Fecha de inicio del ciclo (si se conoce)',value=None,max_value=now().date(),format='DD/MM/YYYY',key=k+'_day')
+        st.caption('Puedes dejarla vacía si no se conoce. La máquina quedará bloqueada sin inventar una fecha de carga.')
+        reason=st.text_input('Sustento / orden de referencia',key=k+'_reason')
+        operator=operation_operator(k+'_op')
+        ack=st.checkbox('Confirmo que la máquina está físicamente ocupada y no debo registrar otra salida de HI.',key=confirm_key(k,day,reason,operator))
+        if st.button('Registrar ocupación existente',key=k+'_save',disabled=not (reason.strip() and txt(operator) and ack),use_container_width=True):
+            try:
+                batch_write({'parametros':[puc_existing_event(mid,day,operator,reason.strip(),state['cycle'])]}); result(f'{mid}: ocupación física registrada sin movimiento de stock.')
+            except Exception as exc: friendly_error(exc)
+
+
+def show_puc_cycle_controls(data,mid,state):
+    k=context_key('puc_cycle',mid,state['cycle']); today=now().date()
+    operator=operation_operator(k+'_op')
+    if state['status']=='Sanitaria':
+        ready=puc_ready_estimate(data,mid,state)
+        st.markdown('**Vacío sanitario en curso**')
+        st.caption(f'Inicio: {state["day"]:%d/%m/%Y} · {state["sanitary_days"]} días · Fecha mínima: {ready:%d/%m/%Y}' if ready else 'Fecha mínima sin confirmar.')
+        if ready and today<ready: st.info(f'Faltan {(ready-today).days} días para cumplir el periodo indicado.')
+        ack=st.checkbox('Confirmo limpieza, vacío sanitario y condición física apta para cargar.',key=confirm_key(k,operator,ready))
+        if st.button('Liberar incubadora',type='primary',key=k+'_release',disabled=not (ready and today>=ready and ack and txt(operator)),use_container_width=True):
+            try:
+                batch_write({'parametros':[machine_event_row('PUC',mid,'LIBERACION',today,operator,expected=state['cycle'])]}); result(f'{mid} disponible para nueva carga.')
+            except Exception as exc: friendly_error(exc)
+        return
+    old=puc_forecast(data,mid,state); estimate=puc_ready_estimate(data,mid,state)
+    st.caption('Disponibilidad prevista: '+(estimate.strftime('%d/%m/%Y') if estimate else 'Por confirmar')+' · No habilita carga automáticamente.')
+    with st.expander('Fecha prevista y vacío sanitario',expanded=not bool(old)):
+        fk=k+'_'+old.get('id','new')
+        finish=st.date_input('Fin previsto de incubación',value=parse_date(old.get('finish')),format='DD/MM/YYYY',key=fk+'_finish')
+        known=st.checkbox('Duración de vacío confirmada',value=old.get('sanitary_days') is not None,key=fk+'_known')
+        days=st.number_input('Días de vacío sanitario (0 = sin periodo)',min_value=0,max_value=90,value=old.get('sanitary_days') or 0,step=1,disabled=not known,key=fk+'_days')
+        if finish and known: st.caption('Disponibilidad prevista: '+(finish+timedelta(days=int(days))).strftime('%d/%m/%Y'))
+        if st.button('Guardar previsión',key=fk+'_save',disabled=not txt(operator),use_container_width=True):
+            try:
+                batch_write({'parametros':[puc_forecast_row(mid,state,finish,int(days) if known else None,operator,old.get('id',''))]}); result('Previsión actualizada. La incubadora continúa ocupada.')
+            except Exception as exc: friendly_error(exc)
+    st.divider()
+    st.markdown('**Confirmar fin físico del ciclo**')
+    st.caption('El periodo se calcula por días calendario desde la fecha real de inicio; confirma siempre la condición física y el protocolo sanitario.')
+    duration=st.number_input('Días de vacío sanitario a aplicar',min_value=0,max_value=90,value=old.get('sanitary_days'),step=1,placeholder='Por confirmar',key=k+'_actual_days')
+    ack=st.checkbox('Confirmo que terminó físicamente el ciclo y los huevos fueron retirados. El periodo indicado fue validado por Incubación.',key=confirm_key(k,operator,duration))
+    if st.button('Iniciar vacío sanitario',type='primary',disabled=not (duration is not None and ack and txt(operator)),key=k+'_start',use_container_width=True):
+        try:
+            batch_write({'parametros':[puc_sanitary_event(mid,state,today,operator,int(duration))]}); result(f'{mid}: vacío sanitario iniciado; aún no está disponible.')
+        except Exception as exc: friendly_error(exc)
+
+
 def show_incubation_detail(data,plant,mid,state):
     is_busy=state['status']=='Ocupada'
+    if plant=='PUC' and state['status']=='Sanitaria':
+        header(mid,'Vacío sanitario · Pucacaca')
+        show_puc_cycle_controls(data,mid,state)
+        with st.expander('Historial de ciclos'): show_incubation_history(data,mid)
+        return
     with st.container(border=True):
         st.markdown(f'<div class="inc-detail"><div class="inc-detail-icon">{incubation_icon(is_busy)}</div><div><small>INCUBADORA SELECCIONADA</small><h3>{html.escape(mid)}</h3><b class="{"inc-busy" if is_busy else "inc-free"}">{"En incubación" if is_busy else "Disponible"}</b></div></div>',unsafe_allow_html=True)
         if is_busy:
@@ -5027,12 +5210,16 @@ def show_incubation_detail(data,plant,mid,state):
             st.markdown('<div class="inc-detail-grid">'+''.join(f'<div><small>{html.escape(label)}</small><strong>{html.escape(value)}</strong></div>' for label,value in details)+'</div>',unsafe_allow_html=True)
             cap=machine_capacity(data,plant,mid)
             if cap and qty is not None: st.markdown(capacity_markup(qty,cap),unsafe_allow_html=True)
-            estimate=cycle_estimate(data,plant,state)
+            estimate=cycle_estimate(data,plant,state) if plant!='PUC' else None
             if estimate:
                 st.progress(estimate['progress'],text=f"Día {estimate['elapsed']} de {estimate['duration']} · Liberación estimada: {estimate['estimated']:%d/%m/%Y}")
                 st.caption('Estimación según la duración configurada. Confirma la disponibilidad física antes de liberar.')
             st.caption('Orden de carga: '+(state.get('doc') or 'Sin registro')+' · Responsable: '+(state.get('operator') or 'Sin registro'))
             if qty is None: st.caption('El historial no permite identificar con certeza el volumen de este ciclo. Consulta Kardex.')
+            if plant=='PUC':
+                show_puc_cycle_controls(data,mid,state)
+                with st.expander('Historial de ciclos'): show_incubation_history(data,mid)
+                return
             operator=operation_operator(context_key('inc_release_operator',plant,mid))
             confirmed=st.checkbox('Confirmo que terminó el ciclo y la incubadora está físicamente lista para una nueva carga.',key=confirm_key('inc_release_ok',plant,mid,state['cycle'],operator))
             if st.button('Liberar incubadora',type='primary',disabled=not confirmed or not txt(operator),use_container_width=True,key=context_key('inc_release_save',plant,mid,state['cycle'])):
@@ -5268,17 +5455,24 @@ def show_home_simple(data,scope):
         activity=activity.removesuffix('</section>')+projection_markup(stock_projection(data,plans,day,stock))+'</section>'
     if day==now().date() and not planned:
         done=executed(data)
-        future=[p for p in latest_plans(data,scope) if p['fecha_carga']>=day.isoformat() and number(p['cantidad'])>done[p['id_plan']]]
+        future=[p for p in latest_plans(data,scope) if number(p['cantidad'])>done[p['id_plan']]]
         if future:
             next_day=min(p['fecha_carga'] for p in future)
             next_qty=sum(number(p['cantidad'])-done[p['id_plan']] for p in future if p['fecha_carga']==next_day)
             active=[m for m in data['maquinas'] if m.get('activo')=='SI' and scope in ('REG',m['id_planta'])]
             states=machine_states(data); free=sum(states[m['id_maquina']]['status']=='Disponible' for m in active)
-            activity=f'<section class="activity-panel"><div class="activity-head"><span class="activity-icon">{home_icon56("plan")}</span><strong class="activity-title">Próxima jornada</strong></div><div class="ex-home-lines"><div><span>Fecha programada</span><b>{html.escape(display_date_short(next_day))}</b></div><div><span>HI pendientes</span><b>{fmt(next_qty)}</b></div><div><span>Incubadoras disponibles hoy</span><b>{free} de {len(active)}</b></div></div><div class="activity-copy"><small>Consulta o registra la ejecución desde Cargas de incubación.</small></div></section>'
+            activity=f'<section class="activity-panel"><div class="activity-head"><span class="activity-icon">{home_icon56("plan")}</span><strong class="activity-title">Jornada pendiente</strong></div><div class="ex-home-lines"><div><span>Fecha programada</span><b>{html.escape(display_date_short(next_day))}</b></div><div><span>HI pendientes</span><b>{fmt(next_qty)}</b></div><div><span>Incubadoras disponibles hoy</span><b>{free} de {len(active)}</b></div></div><div class="activity-copy"><small>Consulta o registra la ejecución desde Cargas de incubación.</small></div></section>'
     alert_totals=storage_alert_totals(inv)
     cards.extend([activity,regional_panel60(summary['regional'],scope,alert_totals,inv)])
     st.markdown('<div class="home-dashboard"><div class="home-grid">'+''.join(cards)+'</div></div>',unsafe_allow_html=True)
     if any(r['saldo']<0 for r in inv): st.error('Hay saldos negativos. Revisa Auditoría antes de registrar nuevas operaciones.')
+    if day==now().date():
+        done=executed(data); pending_plans=[p for p in latest_plans(data,scope) if number(p['cantidad'])>done[p['id_plan']]]
+        agenda=[]
+        for plant, d in sorted({(p['planta'],p['fecha_carga']) for p in pending_plans},key=lambda k:(k[1],k[0]))[:4]:
+            qty=sum(number(p['cantidad'])-done[p['id_plan']] for p in pending_plans if p['planta']==plant and p['fecha_carga']==d)
+            agenda.append(f'<div><small>{html.escape(PLANTAS[plant])} · {html.escape(display_date_short(d))}{" · Vencida" if d<day.isoformat() else ""}</small><b>{fmt(qty)} HI</b></div>')
+        if agenda: st.markdown('<div class="oi-panel"><div class="oi-title">Agenda pendiente</div><div class="oi-grid">'+''.join(agenda)+'</div></div>',unsafe_allow_html=True)
     storage_alerts(inv, totals=alert_totals, include_age=False)
     pending=pending_transfer_lines(data,day,scope)
     if pending: st.warning(f'{fmt(sum(r["pendiente"] for r in pending))} HI en tránsito, pendientes de recepción.')
@@ -5294,7 +5488,7 @@ def show_home_simple(data,scope):
             active=[m for m in data['maquinas'] if m.get('activo')=='SI' and scope in ('REG',m['id_planta'])]
             states=machine_states(data)
             busy=sum(states[m['id_maquina']]['status']=='Ocupada' for m in active)
-            note=f'Hoy: {len(active)-busy} libres · {busy} en incubación' if active else 'Sin incubadoras configuradas'
+            note=f'Hoy: {sum(states[m["id_maquina"]]["status"]=="Disponible" for m in active)} libres · {busy} en incubación' if active else 'Sin incubadoras configuradas'
             quick_action('plan','Cargas de incubación','Importa el plan y carga desde incubadoras.',note=note)
             st.button('Registrar carga',key='home_action_confirm',use_container_width=True,on_click=go_page,args=('Confirmar','Incubadoras'))
     with c:
@@ -5695,6 +5889,40 @@ def guide_highlight(i):
         st.markdown('<style>'+styles+'{outline:2px solid #ed701b!important;outline-offset:3px;border-radius:10px;scroll-margin-top:6rem;}</style>',unsafe_allow_html=True)
 
 
+def excellence_self_test():
+    """Autoprueba aislada: no usa Sheets ni el inventario de la sesión."""
+    checks=[]; day=now().date(); data=practice_blank(); mid='PUC-INC-01'
+    def check(label,fn):
+        try: fn(); checks.append((label,True,''))
+        except Exception as exc: checks.append((label,False,str(exc)))
+    def require(ok):
+        if not ok: raise AssertionError('Resultado inesperado')
+    def apply(row):
+        smart_validate_write(data,{'parametros':[row]}); data['parametros'].append(row)
+    def occupied():
+        apply(puc_existing_event(mid,day,'QA','Prueba aislada'))
+        require(machine_states(data)[mid]['status']=='Ocupada' and len(data['movimientos'])==0)
+    def forecast():
+        state=machine_states(data)[mid]; apply(puc_forecast_row(mid,state,day,2,'QA'))
+        require(puc_ready_estimate(data,mid,state)==day+timedelta(days=2))
+    def sanitary():
+        state=machine_states(data)[mid]; apply(puc_sanitary_event(mid,state,day,'QA',2))
+        require(mid not in {m['id_maquina'] for m in available_machines(data,'PUC')})
+    def early():
+        state=machine_states(data)[mid]
+        try: smart_validate_write(data,{'parametros':[machine_event_row('PUC',mid,'LIBERACION',day,'QA',expected=state['cycle'])]})
+        except ValueError: return
+        raise AssertionError('Liberación prematura aceptada')
+    def capacity():
+        require(machine_capacity(data,'PUC',mid)==84480 and machine_capacity(data,'TAR','TAR-INC-01') is None)
+    check('Capacidad Pucacaca y aislamiento de otras plantas',capacity)
+    check('Ocupación física sin salida de stock',occupied)
+    check('Previsión sin habilitar máquina',forecast)
+    check('Vacío sanitario bloquea carga',sanitary)
+    check('Liberación prematura rechazada',early)
+    return checks
+
+
 def guide_completed(i,data):
     if i==0: return bool(st.session_state.get("operador")) and st.session_state.get("global_plant")=="PUC"
     if i==1: return bool(data["partidas"])
@@ -5729,6 +5957,10 @@ def live_guide(data):
         if done: st.success("Paso completado en la práctica.")
         elif i>=4:
             st.button("Marcar como revisado",key="guide_review",on_click=guide_review,args=(i,),use_container_width=True)
+        with st.expander('Autoprueba de controles Excellence'):
+            if st.button('Ejecutar pruebas aisladas',key='oi_selftest'):
+                for label,ok,detail in excellence_self_test():
+                    (st.success if ok else st.error)(label+('' if ok else ': '+detail))
         if i>=3 and (not data["partidas"] or not data["planes"]):
             st.button("Preparar datos de ejemplo",key="guide_prepare",on_click=practice_prepare,use_container_width=True)
         if not guide_on_target(page,sub):
@@ -5822,6 +6054,15 @@ def show_write_recovery(data):
                     read_sheets.clear(); setup.clear(); st.rerun()
                 except Exception as exc: friendly_error(exc,reading=True)
     else: st.caption('Si el guardado sigue pendiente, vuelve a verificar. La recuperación supervisada se habilita después de 10 minutos.')
+    with st.expander('Consultar último estado confirmado (solo lectura)'):
+        st.caption('La operación pendiente no se suma al saldo hasta confirmarse. No hay acciones de escritura aquí.')
+        current=inventory(data,now().date()); states=machine_states(data)
+        scope=st.session_state.get('global_plant','REG')
+        selected=[p for p in PLANTAS if scope in ('REG',p)]
+        for p in selected:
+            stock=sum(number(x['saldo']) for x in current if x['planta']==p)
+            free=len(available_machines(data,p))
+            st.write(f'{PLANTAS[p]} · {fmt(stock)} HI al corte · {free} incubadoras disponibles según los registros')
     return True
 
 
@@ -5829,7 +6070,7 @@ def main():
     next_view=st.session_state.pop('next_view53',None)
     if next_view: go_page(*next_view)
     with st.sidebar:
-        st.markdown('<div class="brand"><div class="brand-mark"><svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 4c-5 0-10 9-10 16a10 10 0 0 0 20 0c0-7-5-16-10-16Z" stroke="#ffffff" stroke-width="1.8"/><path d="m11 20 3 3 7-7" stroke="#ed701b" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div><div class="brand-name">IncubaTrack</div><div class="brand-sub">DON POLLO · EXCELLENCE</div></div></div>',unsafe_allow_html=True)
+        st.markdown('<div class="brand"><div class="brand-mark"><svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 4c-5 0-10 9-10 16a10 10 0 0 0 20 0c0-7-5-16-10-16Z" stroke="#ffffff" stroke-width="1.8"/><path d="m11 20 3 3 7-7" stroke="#ed701b" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div><div class="brand-name">IncubaTrack</div><div class="brand-sub">SMART PRO · EXCELLENCE</div><div class="brand-sub">GRUPO DON POLLO</div></div></div>',unsafe_allow_html=True)
         st.markdown('<div class="side-label">OPERACIONES</div>',unsafe_allow_html=True)
         st.session_state.setdefault('main_nav53','Inicio')
         nav_icons={'Inicio':':material/home:', 'Importar':':material/upload_file:', 'Confirmar':':material/task_alt:', 'Consultar':':material/table_view:'}
