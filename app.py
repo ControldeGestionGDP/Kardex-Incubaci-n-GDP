@@ -3066,7 +3066,11 @@ def read_stock_excel(blob):
             active=False
             continue
         if not active: continue
-        if not any(txt(r.get(k)) for k in ('A','B','F')) and (not txt(r.get('C')) or valid_qty(r.get('C'))==0): continue
+        # A/B/C identifican una partida real. F (llegada), D (observación) y E
+        # (cajas calculadas) pueden conservar residuos de la plantilla Excel.
+        # No omitir una partida parcial: lote, postura o cantidad no nula
+        # requieren validación para que un corte incompleto no cause bajas.
+        if not any(txt(r.get(k)) for k in ('A','B')) and (not txt(r.get('C')) or valid_qty(r.get('C'))==0): continue
         if a.startswith(('NOTA:', 'OBSERVACION:', 'OBSERVACIONES:')) and not any(txt(r.get(k)) for k in ('B','C','F')): continue
         yr,base,suffix=lot_parts(r.get('A'))
         q=valid_qty(r.get('C'))
