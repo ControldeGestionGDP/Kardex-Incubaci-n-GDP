@@ -27,6 +27,7 @@ import unicodedata
 import re
 import uuid
 import zipfile
+import posixpath
 import xml.etree.ElementTree as ET
 
 import pandas as pd
@@ -3005,11 +3006,20 @@ SAN_FERNANDO = 'San Fernando'
 def external_lot(v):
     """Códigos de compra: RP/C al inicio o SF en el identificador (sin inferir edad)."""
     raw=norm(source_id(v))
-    m=re.fullmatch(r'(?:(\d{4})\s*-\s*)?([A-Z0-9][A-Z0-9 /_-]*)',raw)
-    if not m: return None
-    year,code=m[1] or '',m[2].strip()
-    if not (code.startswith(('RP','C')) or 'SF' in code): return None
-    # Conservar el código completo, incluyendo ceros, letras y posibles sublotes.
+    y=re.match(r'^(\d{4})\s*-\s*',raw)
+    year=y[1] if y else ''
+    code=raw[y.end():] if y else raw
+    # S.F RP01 / SF RP01 / SF-C016 son etiquetas del proveedor, no otro lote.
+    prefix=re.match(r'^S\s*\.?\s*F\.?[\s/_-]+(.+)$',code)
+    if prefix:
+        code=prefix[1].strip()
+    else:
+        code=re.sub(r'S\s*\.\s*F\.?','SF',code)
+    if not re.fullmatch(r'[A-Z0-9][A-Z0-9 /_-]*',code): return None
+    if not (prefix or code.startswith(('RP','C')) or 'SF' in code): return None
+    # El marcador SF se conserva si el resto no identifica un lote RP/C.
+    if prefix and not code.startswith(('RP','C')) and 'SF' not in code:
+        code='SF '+code
     return year,code,''
 
 
@@ -3135,6 +3145,154 @@ def read_plan_excel(blob):
     if grand is not None and grand!=sum(x['cantidad'] for x in out): issues.append('TD: Total general no coincide con el detalle.')
     if not out: issues.append('No se encontraron líneas de programación válidas.')
     return out,issues
+
+
+def plan_period(row):
+    d=parse_date(row['fecha_carga'])
+    return (row.get('anio_carga',d.year),row.get('sem_carga',d.isocalendar().week))
+
+
+def plan_detail_key(row):
+    return (row['planta'],row['fecha_carga'],*lot_parts(row['lote']),row['fecha_postura'],
+            number(row.get('edad_repro')),norm(row.get('genetica')))
+
+
+def plan_detail_totals(rows):
+    totals=defaultdict(int)
+    for r in rows: totals[plan_detail_key(r)]+=r['cantidad']
+    return dict(totals)
+
+
+def read_plan_cache(blob):
+    """Lee la caché guardada de la tabla dinámica TD, sin Excel ni conexiones externas.
+    Los datos históricos nunca se guardan automáticamente. Los errores se asocian
+    a la jornada completa para impedir reemplazos parciales de un plan.
+    """
+    ns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+    relns='http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    tag=lambda n:f'{{{ns}}}{n}'
+    with zipfile.ZipFile(io.BytesIO(blob)) as z:
+        def xml(path): return ET.fromstring(z.read(path))
+        def related(path, rid):
+            folder,name=posixpath.split(path)
+            rel=xml(posixpath.join(folder,'_rels',name+'.rels'))
+            node=next((e for e in rel if e.get('Id')==rid),None)
+            if node is None or node.get('TargetMode')=='External': raise ValueError('Relación interna de TD no disponible.')
+            target=node.get('Target','')
+            return posixpath.normpath(target.lstrip('/') if target.startswith('/') else posixpath.join(folder,target))
+        wb=xml('xl/workbook.xml')
+        sheet=next(e for e in wb.iter(tag('sheet')) if e.get('name')=='TD')
+        sheetpath=related('xl/workbook.xml',sheet.get(f'{{{relns}}}id'))
+        # Excel puede no guardar pivotTableParts en el XML de la hoja: usar sus relaciones.
+        folder,name=posixpath.split(sheetpath)
+        relpath=posixpath.join(folder,'_rels',name+'.rels')
+        if relpath not in z.namelist(): return [],{},''
+        links=[e for e in xml(relpath) if e.get('Type','').endswith('/pivotTable')]
+        if len(links)!=1: return [],{},'No se pudo identificar una única tabla dinámica en TD.'
+        pivot=xml(related(sheetpath,links[0].get('Id')))
+        cache=next((e for e in wb.iter(tag('pivotCache')) if e.get('cacheId')==pivot.get('cacheId')),None)
+        if cache is None: return [],{},'La tabla dinámica no contiene una caché identificable.'
+        definition_path=related('xl/workbook.xml',cache.get(f'{{{relns}}}id'))
+        definition=xml(definition_path)
+        records_id=definition.get(f'{{{relns}}}id')
+        if not records_id: return [],{},'El Excel no conserva los registros de la tabla dinámica.'
+        records=xml(related(definition_path,records_id))
+        declared_count=number(definition.get('recordCount'),-1)
+        if declared_count>=0 and declared_count!=len(records): raise ValueError('Caché de TD incompleta.')
+        fields_cache=list(definition.find(tag('cacheFields')))
+        # No confundir Día de Carga (fecha) con Dia de Carga (nombre de día).
+        names=[txt(f.get('name')) for f in fields_cache]
+        def field(name):
+            if name not in names: raise ValueError('Campo de caché no encontrado: '+name)
+            return names.index(name)
+        idx={k:field(v) for k,v in {'plant':'Planta Incubación','day':'Día de Carga','week':'SEM Carga','year':'Año Carga','lot':'Lote Reproductora','posture':'Fecha Postura','qty':'Carga de H.I','age':'Edad Reproductora','gen':'Genetica'}.items()}
+        shared=[list(f.find(tag('sharedItems'))) if f.find(tag('sharedItems')) is not None else [] for f in fields_cache]
+        def value(record,k):
+            i=idx[k]; el=record[i]
+            if el.tag==tag('x'): el=shared[i][int(el.get('v'))]
+            if el.tag in (tag('m'),tag('e')): return ''
+            return el.get('v','')
+        out=[]; errors=defaultdict(list); periods=defaultdict(set); grouped={}
+        for i,record in enumerate(records,1):
+            q=valid_qty(value(record,'qty')); plant=plant_code(value(record,'plant')); day=epoch_excel(value(record,'day'))
+            if not plant or not parse_date(day):
+                # Registros sin jornada/planta asignada no son seleccionables.
+                continue
+            group=(plant,day)
+            if q==0: continue
+            yr=number(value(record,'year')); week=number(value(record,'week'))
+            lot=source_id(value(record,'lot')); y,base,suffix=lot_parts(lot)
+            posture=epoch_excel(value(record,'posture')); age=number(value(record,'age')); gen=txt(value(record,'gen'))
+            if q<0 or not base or not parse_date(posture) or posture>day or not (1<=week<=53 and 1900<yr<=2100):
+                errors[group].append(f'Registro de caché {i}: lote, cantidad, fecha o periodo inválido.'); continue
+            periods[group].add((yr,week))
+            r=dict(fila=i,planta=plant,fecha_carga=day,lote=lot,base=base,sufijo=suffix,anio=y,fecha_postura=posture,
+                   edad_repro=age,cantidad=q,incubadora='',genetica=gen,anio_carga=yr,sem_carga=week,fuente='caché TD')
+            key=plan_detail_key(r)
+            if key in grouped: grouped[key]['cantidad']+=q
+            else: grouped[key]=r
+        for group,period in periods.items():
+            if len(period)!=1: errors[group].append('La jornada pertenece a más de un periodo en la caché.')
+        out=list(grouped.values())
+        return out,dict(errors),''
+
+
+@st.cache_data(show_spinner=False,max_entries=8)
+def read_plan_catalog(blob):
+    visible,issues=read_plan_excel(blob)
+    if issues: return visible,visible,issues,{},''
+    for r in visible:
+        d=parse_date(r['fecha_carga']); r.update(anio_carga=d.year,sem_carga=d.isocalendar().week,fuente='hoja TD')
+    try:
+        cache,errors,note=read_plan_cache(blob)
+    except (ValueError,KeyError,IndexError,TypeError,StopIteration,ET.ParseError,zipfile.BadZipFile):
+        return visible,visible,[],{},'No se pudo leer la caché interna; solo están disponibles las jornadas visibles guardadas en TD.'
+    if not cache: return visible,visible,[],{},note or 'Solo están disponibles las jornadas visibles guardadas en TD.'
+    vg=defaultdict(list); cg=defaultdict(list)
+    for r in visible: vg[(r['planta'],r['fecha_carga'])].append(r)
+    for r in cache: cg[(r['planta'],r['fecha_carga'])].append(r)
+    # La caché debe concordar con todas las jornadas visibles antes de habilitar
+    # filtros históricos. Si no, se evita mezclar fuentes de versiones distintas.
+    if any(k in errors or plan_detail_totals(v)!=plan_detail_totals(cg.get(k,[])) for k,v in vg.items()):
+        return visible,visible,[],{},'La caché no coincide con el detalle visible de TD; solo se habilitaron las jornadas visibles. Para otros periodos, actualiza y guarda el Excel.'
+    for k,v in vg.items():
+        period=plan_period(cg[k][0])
+        for r in v: r.update(anio_carga=period[0],sem_carga=period[1])
+    # En TD prevalece la columna L manual. Los días fuera de TD no tienen
+    # asignación de incubadora, porque L no forma parte de la caché de Excel.
+    catalog=visible+[r for r in cache if (r['planta'],r['fecha_carga']) not in vg]
+    return catalog,visible,[],errors,''
+
+
+PLAN_WEEKDAYS=('Lunes','Martes','Miércoles','Jueves','Viernes','Sábado','Domingo')
+
+
+def plan_day_label(day):
+    d=parse_date(day)
+    return f'{PLAN_WEEKDAYS[d.weekday()]} {d:%d/%m/%Y}'
+
+
+def plan_import_filters(catalog,visible,scope,digest):
+    eligible=[r for r in catalog if scope=='REG' or r['planta']==scope]
+    if not eligible: return [],[]
+    initial=[r for r in visible if scope=='REG' or r['planta']==scope] or eligible
+    default=max(initial,key=lambda r:r['fecha_carga'])
+    years=sorted({plan_period(r)[0] for r in eligible},reverse=True)
+    a,b,c,d=st.columns([1,1,1.45,2.4],gap='small')
+    year=a.selectbox('Año carga',years,index=years.index(plan_period(default)[0]),key=context_key('plan5_year',scope,digest))
+    yrrows=[r for r in eligible if plan_period(r)[0]==year]
+    weeks=sorted({plan_period(r)[1] for r in yrrows},reverse=True)
+    preferred=plan_period(default)[1] if year==plan_period(default)[0] and plan_period(default)[1] in weeks else weeks[0]
+    week=b.selectbox('SEM carga',weeks,index=weeks.index(preferred),format_func=lambda w:f'Semana {w:02d}',key=context_key('plan5_week',scope,digest,year))
+    wkrows=[r for r in yrrows if plan_period(r)[1]==week]
+    plants=sorted({r['planta'] for r in wkrows},key=lambda p:PLANTAS[p])
+    preferred=default['planta'] if default['planta'] in plants else plants[0]
+    plant=c.selectbox('Planta incubación',plants,index=plants.index(preferred),format_func=lambda p:PLANTAS[p],key=context_key('plan5_plant',scope,digest,year,week),disabled=len(plants)==1)
+    prows=[r for r in wkrows if r['planta']==plant]
+    dates=sorted({r['fecha_carga'] for r in prows})
+    defaults=sorted({r['fecha_carga'] for r in visible if r['planta']==plant and plan_period(r)==(year,week) and r['fecha_carga'] in dates}) or dates
+    chosen=d.multiselect('Días de carga',dates,default=defaults,format_func=plan_day_label,key=context_key('plan5_days',scope,digest,year,week,plant))
+    return [r for r in prows if r['fecha_carga'] in chosen],chosen
 
 
 def quality_index(blob):
@@ -3639,28 +3797,43 @@ def show_planning(data,scope,mode=None):
         import_steps60(steps,2)
         try:
             with st.spinner('Validando programación y subtotales…'):
-                allrows,issues=read_plan_excel(upload.getvalue())
+                allrows,visible,issues,day_errors,source_note=read_plan_catalog(upload.getvalue())
         except Exception as e: friendly_error(e,reading=True); return
-        if issues: st.error('\n'.join(issues)); return
-        index=quality_widget('plan5')
-        rows=[r for r in allrows if scope=='REG' or r['planta']==scope]
-        if not rows: st.warning('No hay programación para esta planta.'); return
-        dates=sorted({r['fecha_carga'] for r in rows}); chosen=st.multiselect('Fechas completas a importar',dates,default=dates,key=context_key('plan5_days',scope,hashlib.sha256(upload.getvalue()).hexdigest()))
-        rows=[r for r in rows if r['fecha_carga'] in chosen]
-        if not rows: return
+        if issues:
+            st.error('El archivo contiene incidencias que impiden registrar una programación completa.')
+            with st.expander('Ver incidencias del archivo'):
+                for issue in issues: st.write(issue)
+            return
+        if source_note: st.caption(source_note)
+        digest=hashlib.sha256(upload.getvalue()).hexdigest()
+        rows,chosen=plan_import_filters(allrows,visible,scope,digest)
+        if not rows:
+            st.info('Selecciona una planta y al menos un día de carga disponible.'); return
+        selected_errors=[issue for k in {(r['planta'],r['fecha_carga']) for r in rows} for issue in day_errors.get(k,[])]
+        if selected_errors:
+            st.error('La jornada seleccionada contiene registros incompletos. No se guardará un plan parcial.')
+            with st.expander('Ver incidencias del archivo'):
+                for issue in selected_errors: st.write(issue)
+            return
+        if any(r.get('fuente')=='caché TD' for r in rows):
+            st.caption('Incluye datos de la caché guardada de TD. Las incubadoras fuera de la vista original quedan pendientes. Verifica que sea la versión vigente de Planeamiento.')
+        index=quality_widget('plan5',quiet=True) if any(not external_lot(r['lote']) for r in rows) else {}
         resolved=choose_quality(rows,index,'plan5_q')
         preview=[{**r,'lote_pr':resolved[(r['base'],r['anio'])][0],'granja':resolved[(r['base'],r['anio'])][1]} for r in rows]
         workflow_step('02','Validar','Revisa las fechas completas y el total de Planeamiento.')
         practice_hint('Comprueba las cantidades por lote. Guardar programación no descuenta HI, ni siquiera en la práctica.')
         a,b,c=st.columns(3); a.metric('HI programados',fmt(sum(r['cantidad'] for r in rows))); b.metric('Líneas',len(rows)); c.metric('Sin incubadora',sum(not r['incubadora'] for r in rows))
-        frame([{'Planta':PLANTAS[r['planta']],'Fecha carga':r['fecha_carga'],'Lote':r['lote'],'Edad':r['edad_repro'],'F. postura':r['fecha_postura'],'Carga HI':r['cantidad'],'Incubadora':r['incubadora'] or 'Pendiente'} for r in preview],390)
+        daily=defaultdict(int)
+        for r in rows: daily[r['fecha_carga']]+=r['cantidad']
+        st.caption(' · '.join(f'{plan_day_label(day)}: {fmt(q)} HI' for day,q in sorted(daily.items())))
+        frame([{'Planta':PLANTAS[r['planta']],'Fecha carga':parse_date(r['fecha_carga']).strftime('%d/%m/%Y'),'Lote':r['lote'],'Granja':r['granja'] or '—','Edad':r['edad_repro'],'F. postura':parse_date(r['fecha_postura']).strftime('%d/%m/%Y'),'Días alm.':storage_days(r['fecha_postura'],parse_date(r['fecha_carga'])),'Carga HI':r['cantidad'],'Incubadora':r['incubadora'] or 'Pendiente'} for r in preview],390)
         with st.expander('Detalle de granjas y trazabilidad'):
             frame(preview,300)
-        if any(not r['incubadora'] for r in rows): st.info('L vacía: la incubadora queda pendiente hasta confirmar la carga real. No se deducirá del archivo.')
+        if any(not r['incubadora'] for r in rows): st.caption('Las incubadoras sin asignación se elegirán al confirmar la carga real.')
         import_steps60(steps,3)
         workflow_step('03','Confirmar','Registra la programación sin modificar el inventario.')
         operator=operation_operator('plan5_resp')
-        sure=st.checkbox('Confirmo que el archivo contiene la programación completa para las plantas y fechas elegidas; reemplaza la versión anterior de esos días si aún no hay ejecución.',key=confirm_key('plan5_sure',scope,hashlib.sha256(upload.getvalue()).hexdigest(),chosen,tuple(sorted(resolved.items())),operator))
+        sure=st.checkbox('Confirmo que el archivo contiene la programación completa para las plantas y fechas elegidas; reemplaza la versión anterior de esos días si aún no hay ejecución.',key=confirm_key('plan5_sure',scope,digest,tuple(sorted({(r['planta'],r['fecha_carga'],r['fila']) for r in rows})),tuple(sorted(resolved.items())),operator))
         if st.button('Guardar programación (sin descontar stock)',type='primary',disabled=not sure or not operator.strip(),key='plan5_save',use_container_width=True):
             try:
                 fresh=read_fresh(); records=plan_groups(fresh,rows,resolved,upload.name,operator)
@@ -4821,7 +4994,7 @@ def guide_follow_route():
 GUIDE_TARGETS=(
     ("global_plant","operador","home_action_stock"),
     ("import_kind53","stock5_file_","practice_sample_stock","stock5_cut_","stock5_ok_","stock5_save","form_receipt_"),
-    ("plan13_import","plan5_file_","practice_sample_plan","plan5_days_","plan5_sure_","plan5_save"),
+    ("plan13_import","plan5_file_","practice_sample_plan","plan5_year_","plan5_week_","plan5_plant_","plan5_days_","plan5_sure_","plan5_save"),
     ("smart_confirm_mode_","smart_bulk_selection_","smart_bulk_save","plan53_day_","plan5_line_","plan5_machine_","plan5_qty_","plan5_real_doc_","plan5_real_sure_","plan5_real_save_"),
     ("inc_tile_","load_date","load_doc","loading_add_","loading_qty_","loading_all_","load_ok_","loading_save"),
     ("moves_view51",),
@@ -4835,7 +5008,7 @@ GUIDE_TARGETS=(
 GUIDE_ACTIONS=(
     "Pulsa Gestionar stock en Operación diaria para comenzar.",
     "En Importar Excel, pulsa Usar Excel de ejemplo, comprueba el corte y registra el saldo de 10,800 HI. Para una recepción adicional, usa Registrar recepción.",
-    "Pulsa Usar Excel de ejemplo y guarda la programación de 5,400 HI.",
+    "Pulsa Usar Excel de ejemplo, revisa año, semana, planta y días de carga y guarda la programación de 5,400 HI.",
     "Puedes confirmar una línea o varias. Elige la incubadora, escribe DEMO-001, marca la confirmación y registra la carga.",
     "En Incubadoras, pulsa Cargar en una máquina disponible. Elige una partida y ensaya una carga fuera de programación.",
     "Selecciona Transferencia, Baja / ajuste o Conteo físico para conocer el formulario.",
