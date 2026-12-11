@@ -5,8 +5,9 @@ No utiliza SQL. No sobrescribe hojas antiguas: crea cuatro hojas IT5_*.
 
 Integridad: movimientos inmutables, saldo derivado del kardex, escritura multihoja
 mediante Google Sheets spreadsheets.batchUpdate (appendCells), IDs idempotentes.
-LÍMITE: Sheets no ofrece bloqueo transaccional de stock entre operadores; para
-uso concurrente coordinar las cargas y hacer conciliaciones periódicas.
+Rev. 30 QA: barrera compartida mediante rangos con nombre y diario en IT5_Registro.
+No equivale a una BD transaccional: requiere que todos los escritores usen esta revisión.
+La concurrencia de la API y la recuperación deben probarse en una copia de producción.
 """
 from __future__ import annotations
 
@@ -433,30 +434,25 @@ def setup():
     for name, values in zip(names, batch_values(names, book=book, first_two=True)):
         if not values or values[0] != PHYSICAL[name]:
             raise RuntimeError(f"Encabezados incompatibles: {name}. No se modificaron datos.")
-    # Defaults solo si no existen registros del catálogo.
-    existing = batch_values(["IT5_Registro"], book=book)[0]
-    kinds = {r[0] for r in existing[1:] if r}
-    seed = {}
-    if "plantas" not in kinds:
-        seed["plantas"] = [fields("plantas", {"id_planta":p,"nombre":n,"activo":"SI"}) for p,n in PLANTAS.items()]
-    if "almacenes" not in kinds:
-        seed["almacenes"] = [fields("almacenes", {"id_almacen":f"ALM-{p}","id_planta":p,"nombre":"Almacén principal","activo":"SI","creado_en":stamp()}) for p in PLANTAS]
-    # Catálogo Pucacaca: se completa al iniciar, en la misma hoja IT5_Registro.
-    machines = []
-    for row in existing[1:]:
-        if row and row[0] == "maquinas":
-            if len(row) < 4:
-                raise RuntimeError("Registro inconsistente en IT5_Registro")
-            machine = json.loads(row[3])
-            if not isinstance(machine, dict) or txt(machine.get("id_maquina")) != txt(row[1]):
-                raise RuntimeError("Registro inconsistente en IT5_Registro")
-            machines.append(machine)
-    new_machines, review = puc_catalog_seed(machines)
-    if new_machines:
-        seed["maquinas"] = new_machines
-    if seed:
-        batch_write(seed, book=book, sheet_map=sheets)
+    # La creación inicial de hojas es administrativa. La semilla se calcula de nuevo
+    # después de adquirir la barrera, también si dos procesos arrancan a la vez.
+    data=read_sheets_raw(book)
+    if catalog_seed_rows(data) and not qa_pending(data):
+        with smart_write_lock():
+            try: qa_guarded_write({},book,sheets,builder=catalog_seed_rows)
+            except BusyWrite: pass  # Otro proceso está inicializando el catálogo.
     return sheets
+
+
+def catalog_seed_rows(data):
+    seed={}
+    if not data['plantas']:
+        seed['plantas']=[fields('plantas',dict(id_planta=p,nombre=n,activo='SI')) for p,n in PLANTAS.items()]
+    if not data['almacenes']:
+        seed['almacenes']=[fields('almacenes',dict(id_almacen=f'ALM-{p}',id_planta=p,nombre='Almacén principal',activo='SI',creado_en=stamp())) for p in PLANTAS]
+    new_machines,_=puc_catalog_seed(data['maquinas'])
+    if new_machines: seed['maquinas']=new_machines
+    return seed
 
 
 def cell_value(v):
@@ -843,65 +839,151 @@ def smart_validate_write(data, groups):
             manual_previous.add(key)
 
 
-@st.cache_resource(show_spinner=False)
-def refined_pending():
-    return {}
-
-
-def write_status(data,groups):
-    expected=matched=present=0
-    for kind,rows in groups.items():
-        key=TABLAS[kind][1][0]; lookup=defaultdict(list)
-        for r in data[kind]: lookup[txt(r.get(key))].append(r)
-        for row in rows:
-            expected+=1; hits=lookup.get(txt(row.get(key)),[])
-            if hits: present+=1
-            if len(hits)==1 and all((number(hits[0].get(k),None)==v if isinstance(v,int) and not isinstance(v,bool) else txt(hits[0].get(k))==txt(v)) for k,v in row.items()): matched+=1
-    return 'confirmada' if expected and matched==expected else 'sin coincidencias' if not present else 'inconsistente'
+# Rev. 30: journal durable, en la misma IT5_Registro, sin hojas nuevas.
+QA_JOURNAL='QA_WRITE_V1'
+QA_GUARD='incubatrack_write_guard_v1'
+QA_RECOVERY_MINUTES=10
 
 
 class UncertainWrite(RuntimeError):
     pass
 
 
-def batch_write(groups, book=None, sheet_map=None, *, precondition=None):
+class BusyWrite(ValueError):
+    pass
+
+
+def qa_events(data):
+    events={}
+    for r in data['parametros']:
+        if r.get('clave')!=QA_JOURNAL: continue
+        try:
+            e=json.loads(r['valor']); ref=e['ref']; stage=e['stage']
+            if stage not in ('OPEN','COMMIT','CANCEL') or not re.fullmatch(r'itqa_[a-f0-9]{32}',ref): raise ValueError()
+            if r['id_parametro']!=ref+'_'+stage: raise ValueError()
+            bucket=events.setdefault(ref,{})
+            if stage in bucket: raise ValueError()
+            bucket[stage]=e
+        except (KeyError,ValueError,TypeError) as exc:
+            raise RuntimeError('Registro inconsistente en el diario de escrituras.') from exc
+    for ref,bucket in events.items():
+        if 'OPEN' not in bucket or ('COMMIT' in bucket and 'CANCEL' in bucket):
+            raise RuntimeError('Registro inconsistente en el diario de escrituras.')
+    if sum('COMMIT' not in b and 'CANCEL' not in b for b in events.values())>1:
+        raise RuntimeError('Registro inconsistente: más de una escritura abierta.')
+    return events
+
+
+def qa_pending(data):
+    return next((b['OPEN'] for b in qa_events(data).values() if 'COMMIT' not in b and 'CANCEL' not in b),None)
+
+
+def qa_state(data,ref):
+    e=qa_events(data).get(ref,{})
+    return 'COMMIT' if 'COMMIT' in e else 'CANCEL' if 'CANCEL' in e else 'OPEN' if 'OPEN' in e else 'UNKNOWN'
+
+
+def qa_row(journal,stage,reason=''):
+    ref=journal['ref']; event={**journal,'stage':stage,'event_at':stamp()}
+    if reason: event['reason']=reason
+    return fields('parametros',dict(id_parametro=ref+'_'+stage,planta='',clave=QA_JOURNAL,
+        valor=json.dumps(event,ensure_ascii=False,separators=(',',':')),responsable=journal.get('operator','Sistema'),creado_en=stamp()))
+
+
+def qa_new_journal(groups):
+    rows=[r for rs in groups.values() for r in rs]
+    operators=sorted({txt(r.get('responsable')) for r in rows if txt(r.get('responsable'))})
+    plants=sorted({txt(r.get('planta') or r.get('id_planta') or r.get('planta_origen')) for r in rows if txt(r.get('planta') or r.get('id_planta') or r.get('planta_origen'))})
+    return dict(ref='itqa_'+uuid.uuid4().hex,created=stamp(),operator=', '.join(operators)[:200] or 'Sistema',
+        plants=plants,kinds={k:len(v) for k,v in groups.items() if v},
+        documents=sorted({txt(r.get('documento') or r.get('archivo')) for r in rows if txt(r.get('documento') or r.get('archivo'))})[:12])
+
+
+def qa_begin(book,sheet_map,journal):
+    # ID fijo para excluir otros escritores; ID irrepetible para invalidar una
+    # escritura antigua después de cerrar su ciclo. Ambos apuntan a A1 existente.
+    area=dict(sheetId=sheet_map['IT5_Registro'].id,startRowIndex=0,endRowIndex=1,startColumnIndex=0,endColumnIndex=1)
+    ref=journal['ref']
+    requests=[{'addNamedRange':{'namedRange':dict(namedRangeId=i,name=i,range=area)}} for i in (QA_GUARD,ref)]
+    _batch_write_unlocked({'parametros':[qa_row(journal,'OPEN')]},book,sheet_map,before=requests)
+
+
+def qa_finish(book,sheet_map,journal,stage,groups=None,reason=''):
+    if stage not in ('COMMIT','CANCEL'): raise ValueError('Cierre de operación inválido.')
+    # Los movimientos, la marca final y el retiro de la barrera se envían en UN batch.
+    # Una petición antigua lleva su propio ID y no debe poder cerrar una barrera nueva.
+    payload={k:list(v) for k,v in (groups or {}).items()}
+    payload.setdefault('parametros',[]).append(qa_row(journal,stage,reason))
+    requests=[{'deleteNamedRange':{'namedRangeId':i}} for i in (journal['ref'],QA_GUARD)]
+    _batch_write_unlocked(payload,book,sheet_map,before=requests)
+
+
+def qa_mark_local(journal,stage):
+    st.session_state['qa_uncertain30']={'journal':journal,'stage':stage}
+
+
+def qa_read(book):
+    return apply_age_events(read_sheets_raw(book))
+
+
+def qa_guarded_write(groups,book,sheet_map,precondition=None,builder=None):
+    # No hay reintentos automáticos de la escritura. La lectura después de adquirir
+    # la barrera evita validar con un saldo anterior al último escritor.
+    journal=qa_new_journal(groups); ref=journal['ref']
+    if qa_pending(qa_read(book)):
+        raise BusyWrite('Hay otra operación en curso o pendiente de verificar. Actualiza los datos antes de continuar.')
+    try:
+        qa_begin(book,sheet_map,journal)
+    except Exception as exc:
+        try: fresh=qa_read(book); state=qa_state(fresh,ref); pending=qa_pending(fresh)
+        except Exception: state='UNKNOWN'; pending=None
+        if state=='UNKNOWN' and pending and pending['ref']!=ref:
+            raise BusyWrite('Otro operador está guardando. Actualiza los datos y revisa tu carga.') from exc
+        # Si se perdió la respuesta de adquisición, NO enviar movimientos.
+        qa_mark_local(journal,'BEGIN')
+        raise UncertainWrite('No se confirmó el inicio de la operación. No se enviaron los movimientos.') from exc
+    try:
+        data=qa_read(book)
+        if qa_state(data,ref)!='OPEN' or qa_pending(data)['ref']!=ref:
+            raise ValueError('La barrera de escritura cambió. Actualiza los datos.')
+        if builder is not None: groups=builder(data)
+        if precondition: precondition(data)
+        smart_validate_write(data,groups)
+        payload=add_machine_events(data,groups)
+    except Exception as validation:
+        # Aún no se enviaron movimientos: cierre seguro, incluso si cambió el stock.
+        try: qa_finish(book,sheet_map,journal,'CANCEL',reason='Validación previa no superada')
+        except Exception as exc:
+            qa_mark_local(journal,'CANCEL')
+            raise UncertainWrite('No se pudo cerrar la validación. Verifica la operación.') from exc
+        raise validation
+    try:
+        qa_finish(book,sheet_map,journal,'COMMIT',payload)
+    except Exception as exc:
+        try: state=qa_state(qa_read(book),ref)
+        except Exception: state='UNKNOWN'
+        if state=='COMMIT': return
+        qa_mark_local(journal,'COMMIT')
+        raise UncertainWrite('No se pudo confirmar el guardado. Verifica la operación antes de volver a registrar.') from exc
+
+
+def batch_write(groups,book=None,sheet_map=None,*,precondition=None):
     if practice_active():
         data=practice_data()
         if precondition: precondition(data)
         smart_validate_write(data,groups)
         return _batch_write_unlocked(add_machine_events(data,groups),book=book,sheet_map=sheet_map)
-    if book is not None or sheet_map is not None:
-        return _batch_write_unlocked(groups,book=book,sheet_map=sheet_map)
-    # Compartido por sesiones del mismo proceso; no es un bloqueo distribuido de Sheets.
     with smart_write_lock():
-        if refined_pending() or st.session_state.get('refined_pending_local'):
+        if st.session_state.get('qa_uncertain30'):
             raise UncertainWrite('Existe una operación pendiente de verificación.')
-        data=read_fresh()
-        if precondition: precondition(data)
-        smart_validate_write(data,groups)
-        payload=add_machine_events(data,groups)
-        # Resolver conexión y hojas antes de marcar el envío como incierto.
-        book=workbook(); sheet_map=setup()
-        journal={'id':uid('VER'), 'groups':payload, 'created':stamp(), 'owner':st.session_state.setdefault('refined_owner',uid('SES'))}
-        try:
-            return _batch_write_unlocked(payload,book=book,sheet_map=sheet_map)
-        except Exception as exc:
-            refined_pending().update(journal)
-            st.session_state['refined_pending_local']=journal
-            try:
-                read_sheets.clear()
-                status=write_status(read_sheets(),payload)
-            except Exception:
-                status='sin conexión'
-            if status=='confirmada':
-                refined_pending().clear(); st.session_state.pop('refined_pending_local',None)
-                return
-            raise UncertainWrite('No se pudo confirmar el guardado. Verifica la operación antes de volver a registrar.') from exc
+        book=book if book is not None else workbook()
+        sheet_map=sheet_map if sheet_map is not None else setup()
+        return qa_guarded_write(groups,book,sheet_map,precondition)
 
 
-def _batch_write_unlocked(groups, book=None, sheet_map=None):
+def _batch_write_unlocked(groups, book=None, sheet_map=None, *, before=()):
     if practice_active():
-        if book is not None or sheet_map is not None:
+        if book is not None or sheet_map is not None or before:
             raise RuntimeError("El modo práctica no admite conexiones de escritura reales.")
         practice_write(groups)
         return
@@ -918,7 +1000,7 @@ def _batch_write_unlocked(groups, book=None, sheet_map=None):
                 key = TABLAS[kind][1][0]
                 vals = [kind, row.get(key,""), row.get("planta") or row.get("id_planta") or row.get("planta_origen") or "", json.dumps(row, ensure_ascii=False, separators=(",",":"))]
             physical_rows[name].append({"values":[{"userEnteredValue":cell_value(v)} for v in vals]})
-    requests = [{"appendCells":{"sheetId":sheet_map[name].id,"rows":rows,"fields":"userEnteredValue"}} for name,rows in physical_rows.items()]
+    requests = list(before)+[{"appendCells":{"sheetId":sheet_map[name].id,"rows":rows,"fields":"userEnteredValue"}} for name,rows in physical_rows.items()]
     if requests:
         try:
             with st.spinner("Guardando cambios en Google Sheets…"):
@@ -930,10 +1012,14 @@ def _batch_write_unlocked(groups, book=None, sheet_map=None):
 
 @st.cache_data(ttl=90, show_spinner=False)
 def read_sheets():
+    return read_sheets_raw(workbook())
+
+
+def read_sheets_raw(book):
     data = blank()
     names = list(PHYSICAL)
     reverse = {v:k for k,v in DIRECT.items()}
-    for name, values in zip(names, batch_values(names)):
+    for name, values in zip(names, batch_values(names,book=book)):
         cols = PHYSICAL[name]
         if not values or values[0] != cols:
             raise RuntimeError(f"Lectura incompleta o encabezados inesperados: {name}")
@@ -1008,6 +1094,10 @@ def friendly_error(exc, *, reading=False):
     if isinstance(exc,UncertainWrite):
         st.warning('Guardado pendiente de verificar. No repitas la operación. Usa Verificar operación en la pantalla.')
         st.rerun()
+        return
+    if isinstance(exc,BusyWrite):
+        read_sheets.clear()
+        st.warning(str(exc))
         return
     message = str(exc)
     lower = message.lower()
@@ -1249,9 +1339,23 @@ def loading_draft(ctx):
     return st.session_state.setdefault('loading_drafts',{}).setdefault(ctx,{})
 
 
-def loading_set(ctx,rid,qty,widget=None):
-    loading_draft(ctx)[rid]=int(qty)
-    if widget: st.session_state[widget]=int(qty)
+def loading_limit(draft,rid,stock,capacity=None):
+    other=sum(max(0,int(v)) for k,v in draft.items() if k!=rid)
+    return max(0,min(int(stock),int(capacity)-other)) if capacity else max(0,int(stock))
+
+
+def loading_set(ctx,rid,qty,widget=None,stock=None,capacity=None):
+    draft=loading_draft(ctx); old=int(draft.get(rid,0)); qty=max(0,int(qty))
+    if stock is not None:
+        allowed=loading_limit(draft,rid,stock,capacity)
+        # Conservar un borrador que quedó inválido por un cambio externo; solo
+        # permitir reducirlo, nunca ampliarlo por encima del límite.
+        if qty>allowed and qty>=old:
+            if widget: st.session_state[widget]=old
+            return False
+    draft[rid]=qty
+    if widget: st.session_state[widget]=qty
+    return True
 
 
 def loading_remove(ctx,rid,widget=None):
@@ -1264,8 +1368,8 @@ def loading_clear(ctx):
         loading_remove(ctx,rid)
 
 
-def loading_qty_changed(ctx,rid,key):
-    loading_set(ctx,rid,st.session_state[key])
+def loading_qty_changed(ctx,rid,key,stock=None,capacity=None):
+    loading_set(ctx,rid,st.session_state[key],key,stock,capacity)
 
 
 def loading_context(plant, wh, fecha, mid):
@@ -1280,10 +1384,16 @@ def loading_fill(entry, cap):
     st.session_state[entry]=int(cap)
 
 
-def loading_add_quantity(ctx, rid, entry, cap):
+def loading_add_quantity(ctx, rid, entry, cap, capacity=None):
     qty=number(st.session_state.get(entry))
-    if 0<qty<=cap and rid not in loading_draft(ctx):
-        loading_set(ctx,rid,qty)
+    draft=loading_draft(ctx)
+    if 0<qty<=loading_limit(draft,rid,cap,capacity) and rid not in draft:
+        loading_set(ctx,rid,qty,stock=cap,capacity=capacity)
+
+
+def loading_add_all(ctx,rid,cap,capacity=None):
+    draft=loading_draft(ctx); qty=loading_limit(draft,rid,cap,capacity)
+    if qty>0 and rid not in draft: loading_set(ctx,rid,qty,stock=cap,capacity=capacity)
 
 
 def loading_review_mode(ctx, review):
@@ -1452,16 +1562,19 @@ def manual_load_lines(data, plant, wh, fecha, mid, plan_day=None):
                                 remove_col.button('Retirar',key=context_key('loading_list_remove15',ctx,rid),on_click=loading_remove,args=(ctx,rid),use_container_width=True,help='Retirar esta partida del borrador')
                             elif cap<=0:
                                 st.caption('Sin saldo compatible para esta línea. Revisa existencias.')
+                            elif not loading_limit(draft,rid,cap,capacity):
+                                st.caption('Capacidad completa. Reduce una cantidad para agregar más HI.')
                             else:
-                                entry=context_key('loading_pick_qty',ctx,rid,cap)
+                                limit=loading_limit(draft,rid,cap,capacity)
+                                entry=context_key('loading_pick_qty',ctx,rid,limit)
                                 cols_kw={'gap':'small'}
                                 if 'vertical_alignment' in inspect.signature(st.columns).parameters:
                                     cols_kw['vertical_alignment']='bottom'
                                 qty_col,add_col,all_col=st.columns([2.4,1.2,.8],**cols_kw)
-                                qty=qty_col.number_input('HI a agregar',min_value=0,max_value=cap,value=0,step=1,key=entry,label_visibility='visible',help=f'Máximo disponible: {fmt(cap)} HI')
+                                qty=qty_col.number_input('HI a agregar',min_value=0,max_value=limit,value=0,step=1,key=entry,label_visibility='visible',help=f'Máximo para esta carga: {fmt(limit)} HI')
                                 add_col.button('Agregar',key=context_key('loading_add',ctx,rid),disabled=qty<=0,type='primary',
-                                    on_click=loading_add_quantity,args=(ctx,rid,entry,cap),use_container_width=True)
-                                all_col.button('Todo',key=context_key('loading_add_all',ctx,rid),on_click=loading_set,args=(ctx,rid,min(cap,max(0,capacity-summary['total'])) if capacity else cap),disabled=bool(capacity and summary['total']>=capacity),use_container_width=True,help='Agregar el saldo disponible hasta la capacidad restante')
+                                    on_click=loading_add_quantity,args=(ctx,rid,entry,cap,capacity),use_container_width=True)
+                                all_col.button('Todo',key=context_key('loading_add_all',ctx,rid),on_click=loading_add_all,args=(ctx,rid,cap,capacity),disabled=not limit,use_container_width=True,help='Agregar el saldo disponible hasta la capacidad restante')
                 st.caption('Escribe la cantidad o pulsa Todo para agregar directamente (hasta la capacidad restante).')
     if mobile and not review:
         if draft: st.markdown('<div class="one-review-space" aria-hidden="true"></div>',unsafe_allow_html=True)
@@ -1474,8 +1587,9 @@ def manual_load_lines(data, plant, wh, fecha, mid, plan_day=None):
             for rid,old_qty in list(draft.items()):
                 r=lookup.get(rid)
                 cap=number(r['saldo']) if r else 0
-                upper=max(cap,int(old_qty))
-                widget=context_key('loading_qty',ctx,rid,cap,upper)
+                allowed=loading_limit(draft,rid,cap,capacity)
+                upper=max(allowed,int(old_qty))
+                widget=context_key('loading_qty30',ctx,rid,upper)
                 with st.container(border=True):
                     if r is None:
                         st.warning('Partida sin saldo disponible a este corte. Retírala antes de confirmar.')
@@ -1484,12 +1598,10 @@ def manual_load_lines(data, plant, wh, fecha, mid, plan_day=None):
                     st.markdown(loading_row(r,fecha,duplicates[(txt(r['lote']),txt(r['fecha_postura'])[:10])]>1).replace('sl-row','sl-row sl-cart-row',1),unsafe_allow_html=True)
                     if widget not in st.session_state: st.session_state[widget]=int(old_qty)
                     # Si el saldo disminuye, conservar la cantidad ingresada y bloquear la carga.
-                    qty=st.number_input('HI a cargar',min_value=0,max_value=upper,step=1,key=widget,on_change=loading_qty_changed,args=(ctx,rid,widget))
-                    if qty!=draft[rid]:
-                        loading_set(ctx,rid,qty)
-                    if qty>cap: st.error(f'El saldo cambió. Disponible: {fmt(cap)} HI.')
+                    qty=st.number_input('HI a cargar',min_value=0,max_value=upper,step=1,key=widget,on_change=loading_qty_changed,args=(ctx,rid,widget,cap,capacity),disabled=upper==0)
+                    if qty>allowed: st.error(f'Reduce esta partida a {fmt(allowed)} HI como máximo para respetar el saldo y la capacidad.')
                     actions=st.columns(2,gap='small')
-                    actions[0].button('Usar todo',key=context_key('loading_all',ctx,rid),on_click=loading_set,args=(ctx,rid,cap,widget),use_container_width=True)
+                    actions[0].button('Usar todo',key=context_key('loading_all',ctx,rid),on_click=loading_set,args=(ctx,rid,allowed,widget,cap,capacity),disabled=allowed==0,use_container_width=True)
                     actions[1].button('Retirar',key=context_key('loading_remove',ctx,rid),on_click=loading_remove,args=(ctx,rid,widget),use_container_width=True)
                     st.caption(f'{qty/HI_CAJA:,.2f} cajas · Saldo de partida: {fmt(cap-qty)} HI')
         lines,issues=loading_lines(draft,lookup,fecha)
@@ -2105,7 +2217,7 @@ button:focus-visible, input:focus-visible, [role="combobox"]:focus-visible {outl
 .one-page-label{text-align:center;color:var(--dp-blue);line-height:1.3;padding:5px 0;}.one-page-label b,.one-page-label small{display:block;}.one-page-label b{font-size:.82rem;}.one-page-label small{font-size:.7rem;color:var(--dp-muted);margin-top:3px;}
 [data-testid="stMain"] [class*="st-key-one_prev_"] button,[data-testid="stMain"] [class*="st-key-one_next_"] button{font-size:1.4rem;min-height:44px;padding:0;}
 [data-testid="stMain"] [class*="st-key-loading_add_all_"] button{border:0!important;background:transparent!important;box-shadow:none!important;color:var(--dp-blue)!important;min-height:32px;font-size:.75rem;text-decoration:underline;padding:3px 6px;}
-.one-review-copy{color:var(--dp-blue);line-height:1.35;}.one-review-copy small,.one-review-copy b{display:block;}.one-review-copy b{font-size:1rem;}.one-review-copy small{font-size:.72rem;}.one-review-space{height:112px;}
+.one-review-copy{color:var(--dp-blue);line-height:1.35;}.one-review-copy small,.one-review-copy b{display:block;}.one-review-copy b{font-size:1rem;}.one-review-copy small{font-size:.72rem;}.one-review-space{height:calc(132px + env(safe-area-inset-bottom,0px));}
 [data-testid="stDialog"]:has(.inc-detail) [role="dialog"]{max-width:min(600px,calc(100vw - 24px));color:var(--dp-blue);background:#fff;}
 [data-testid="stDialog"]:has(.inc-detail) [data-testid="stBaseButton-primary"]{background:#094780;color:#fff;border-color:#094780;min-height:44px;}
 @media(max-width:900px){
@@ -2220,6 +2332,14 @@ button:focus-visible, input:focus-visible, [role="combobox"]:focus-visible {outl
 .ex-home-lines{display:grid;gap:0;margin-top:8px;}.ex-home-lines>div{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid #e4ebf3;font-size:.82rem;flex-wrap:wrap;}.ex-home-lines>div:last-child{border:0;}.ex-home-lines b{font-variant-numeric:tabular-nums;}
 .ex-timeline{display:grid;gap:0;border:1px solid #d9e4ef;border-radius:14px;padding:6px 16px;background:#fff;}.ex-event{display:grid;grid-template-columns:12px minmax(0,1fr) auto;align-items:start;gap:12px;position:relative;padding:14px 0;color:#094780;}.ex-event:not(:last-child):after{content:"";position:absolute;left:5px;top:27px;bottom:-14px;border-left:1px solid #d9e4ef;}.ex-event>i{width:10px;height:10px;background:#094780;border-radius:50%;margin-top:6px;z-index:1;}.ex-event.ex-out>i{background:#ed701b;}.ex-event b,.ex-event strong{font-size:.88rem;}.ex-event small{display:block;font-size:.72rem;color:#496b8c;overflow-wrap:anywhere;}.ex-event-value{text-align:right;}.ex-event.ex-out strong{color:#a75b0b;}
 @media(max-width:420px){.ex-event{grid-template-columns:10px minmax(0,1fr);gap:6px 9px;}.ex-event-value{grid-column:2;text-align:left;}.ex-timeline{padding:5px 10px;}.ex-event:not(:last-child):after{left:4px;}}
+/* Rev.30 QA: espacio para la barra inferior y controles táctiles. */
+@media(max-width:900px){
+ [data-testid="stMain"] .st-key-one_review_bar{left:max(12px,env(safe-area-inset-left,0px));right:max(12px,env(safe-area-inset-right,0px));box-sizing:border-box;}
+ [data-testid="stMain"] .st-key-one_review_bar button{min-height:44px!important;}
+ [data-testid="stMain"] [class*="st-key-loading_row16_"] [data-testid="stButton"] button{min-height:44px!important;}
+ [data-testid="stMain"] [class*="st-key-loading_row16_"] [data-testid="stNumberInput"] input{font-size:16px!important;}
+}
+
 </style>""", unsafe_allow_html=True)
 
 
@@ -2686,7 +2806,7 @@ def apply_suggested_loading(ctx,proposal,lookup):
     if loading_draft(ctx): return
     for rid,qty in proposal.items():
         cap=number(lookup[rid]['saldo'])
-        loading_set(ctx,rid,qty,context_key('loading_qty',ctx,rid,cap,max(cap,qty)))
+        loading_set(ctx,rid,qty,stock=cap)
 
 
 def unified_commit(data,lines,plant,wh,actual,mid,plan_day,doc,operator,obs):
@@ -5389,7 +5509,7 @@ def guide_cancel_intro():
 
 def guide_start():
     # Se preserva el contexto real, pero se descartan los borradores (aviso previo).
-    keep = {k:st.session_state[k] for k in ("global_plant","operador","main_nav53","admin_view","import_kind53","consult_kind53","quality_index_session","smart_load_view","smart_plan_mode13","one_manual_route15","unified_requested_day") if k in st.session_state}
+    keep = {k:st.session_state[k] for k in ("global_plant","operador","main_nav53","admin_view","import_kind53","consult_kind53","quality_index_session","smart_load_view","smart_plan_mode13","one_manual_route15","unified_requested_day","qa_uncertain30") if k in st.session_state}
     for k in list(st.session_state.keys()):
         del st.session_state[k]
     st.session_state.update({"practice_active":True,"practice_restore":keep,
@@ -5538,7 +5658,7 @@ GUIDE_TARGETS=(
     ("import_kind53","stock5_file_","practice_sample_stock","stock5_cut_","stock5_ok_","stock5_save","form_receipt_"),
     ("plan13_import","plan5_file_","practice_sample_plan","plan5_year_","plan5_week_","plan5_plant_","plan5_days_","plan5_sure_","plan5_save"),
     ("plan26_day_","plan26_start_","inc_tile_","unified_form_","loading_add_","loading_save"),
-    ("inc_tile_","unified_form_","loading_add_","loading_qty_","loading_all_","load_ok_","loading_save"),
+    ("inc_tile_","unified_form_","loading_add_","loading_qty30_","loading_all_","load_ok_","loading_save"),
     ("moves_view51",),
     ("stock51_day","stock51_search"),
     ("final_mode","final_date_","final_plant"),
@@ -5641,51 +5761,67 @@ def dismiss_receipt60():
     st.session_state.pop('last_receipt60',None)
 
 
-def show_write_recovery():
+def qa_cancel_recovery(book,sheet_map,journal,reason):
+    fresh=qa_read(book); ref=journal['ref']
+    if qa_state(fresh,ref)!='OPEN': return qa_state(fresh,ref)
+    start=parse_dt(journal.get('created'))
+    if not start or now().replace(tzinfo=None)-start<timedelta(minutes=QA_RECOVERY_MINUTES):
+        raise ValueError('La operación todavía puede estar en curso. No se liberará la barrera.')
+    qa_finish(book,sheet_map,journal,'CANCEL',reason=reason)
+    return 'CANCEL'
+
+
+def show_write_recovery(data):
     if practice_active(): return False
-    shared=refined_pending(); local=st.session_state.get('refined_pending_local')
-    journal=dict(shared or local or {})
-    if not journal: return False
-    jid=journal['id']; owner=journal['owner']==st.session_state.get('refined_owner')
-    header('Verificar operación','No se confirmó la respuesta de guardado. Las nuevas escrituras están pausadas en este proceso.')
-    st.caption('Referencia: '+jid+' · '+journal['created'])
-    st.info('No vuelvas a registrar la operación hasta verificar su resultado.')
-    if st.button('Verificar operación',type='primary',key='refined_verify',use_container_width=True):
-        try:
-            with smart_write_lock():
-                read_sheets.clear(); status=write_status(read_sheets(),journal['groups'])
-                st.session_state['refined_check']=(jid,status)
-                if status=='confirmada':
-                    if shared.get('id')==jid: shared.clear()
-                    if local and local['id']==jid: st.session_state.pop('refined_pending_local',None)
-                    if owner:
-                        ops={txt(r.get('id_operacion')) for r in journal['groups'].get('movimientos',[])}
-                        for key in list(st.session_state.keys()):
-                            if key.startswith('token_') and st.session_state[key] in ops:
-                                if key.startswith('token_flow_rec_'):
-                                    draft=key[len('token_flow_rec_'):]; st.session_state.pop(draft,None); st.session_state.pop(draft+'_header',None); st.session_state.pop(draft+'_seed',None); st.session_state.pop(draft+'_edit',None)
-                                st.session_state.pop(key,None)
-                        st.session_state['confirm_epoch']=st.session_state.get('confirm_epoch',0)+1
-                    st.session_state['notice']='Operación verificada: los registros ya estaban guardados. No se reenviaron.'
-                    go_page('Consultar','Kardex'); st.rerun()
-        except Exception as exc: friendly_error(exc,reading=True)
-    check=st.session_state.get('refined_check')
-    if check and check[0]==jid:
-        if check[1]=='inconsistente':
-            st.error('Se encontraron registros parciales, duplicados o distintos. Solicita revisión a Control de Gestión. No se reenviará la operación.')
-        elif check[1]=='sin coincidencias':
-            st.warning('No se encontraron los identificadores. Una respuesta tardía todavía es posible. No hay reintento automático.')
-            if owner:
-                ack=st.checkbox('Control de Gestión verificó que la escritura no se ejecutó y autorizó retomar la operación.',key=context_key('refined_ack',jid))
-                if st.button('Retomar borrador',disabled=not ack,key='refined_resume'):
+    local=st.session_state.get('qa_uncertain30')
+    # Nunca permitir una acción de recuperación basada en una lectura cacheada.
+    pending=qa_pending(data)
+    if local or pending:
+        try: data=qa_read(workbook()); pending=qa_pending(data)
+        except Exception as exc:
+            header('Verificar operación','No se pudo consultar el diario de guardado. No repitas la operación.')
+            friendly_error(exc,reading=True)
+            if st.button('Verificar operación',key='qa_retry_read'): read_sheets.clear(); st.rerun()
+            return True
+    if local:
+        ref=local['journal']['ref']; state=qa_state(data,ref)
+        if state in ('COMMIT','CANCEL') or (state=='UNKNOWN' and local['stage']=='BEGIN' and not pending):
+            st.session_state.pop('qa_uncertain30',None)
+            if state=='COMMIT':
+                st.session_state['confirm_epoch']=st.session_state.get('confirm_epoch',0)+1
+                st.session_state['notice']='Operación verificada: ya estaba registrada. No se reenviaron los datos.'
+                go_page('Consultar','Kardex'); st.rerun()
+            if state=='CANCEL':
+                setup.clear()
+                st.info('La operación se cerró sin registrar movimientos. Revisa el borrador antes de continuar.')
+            else: st.info('No se enviaron movimientos. Si el inicio llega tarde, el diario lo detectará antes del siguiente guardado.')
+        elif not pending:
+            header('Verificar operación','No se encontró el resultado de una escritura enviada. Solicita revisión a Control de Gestión.')
+            st.caption('Referencia: '+ref)
+            if st.button('Verificar operación',key='qa_unknown'): read_sheets.clear(); st.rerun()
+            return True
+    if not pending: return False
+    ref=pending['ref']; started=parse_dt(pending.get('created'))
+    header('Verificar operación','Hay un guardado en curso o pendiente. No se permiten nuevas escrituras hasta resolverlo.')
+    st.caption('Referencia: '+ref+' · '+txt(pending.get('created'))+' · '+txt(pending.get('operator')))
+    if pending.get('documents'): st.caption('Documento: '+', '.join(pending['documents']))
+    if st.button('Verificar operación',type='primary',key='qa_verify',use_container_width=True):
+        read_sheets.clear(); setup.clear(); st.rerun()
+    if started and now().replace(tzinfo=None)-started>=timedelta(minutes=QA_RECOVERY_MINUTES):
+        with st.expander('Recuperación supervisada · Control de Gestión'):
+            st.caption('Si el servidor se reinició o el operador perdió conexión, comprueba primero que no hay una operación en curso. No se reenvían movimientos automáticamente.')
+            operator=txt(st.session_state.get('operador'))
+            reason=st.text_input('Sustento de recuperación',key=context_key('qa_reason',ref))
+            ack=st.checkbox('Verifiqué que la operación no sigue en curso y autorizo cerrar la escritura pendiente.',key=context_key('qa_ack',ref))
+            if st.button('Cerrar operación pendiente',key='qa_cancel',disabled=not (ack and operator and reason.strip()),use_container_width=True):
+                try:
                     with smart_write_lock():
-                        read_sheets.clear()
-                        if write_status(read_sheets(),journal['groups'])!='sin coincidencias':
-                            st.session_state.pop('refined_check',None); st.rerun()
-                        if shared.get('id')==jid: shared.clear()
-                        if local and local['id']==jid: st.session_state.pop('refined_pending_local',None)
-                        st.session_state.pop('refined_check',None)
-                    st.rerun()
+                        outcome=qa_cancel_recovery(workbook(),setup(),pending,f'{operator}: {reason.strip()}')
+                    st.session_state.pop('qa_uncertain30',None)
+                    st.session_state['notice']='Operación cerrada sin reenvío.' if outcome=='CANCEL' else 'Operación verificada. Consulta el Kardex antes de continuar.'
+                    read_sheets.clear(); setup.clear(); st.rerun()
+                except Exception as exc: friendly_error(exc,reading=True)
+    else: st.caption('Si el guardado sigue pendiente, vuelve a verificar. La recuperación supervisada se habilita después de 10 minutos.')
     return True
 
 
@@ -5709,7 +5845,7 @@ def main():
             if not practice_active(): read_sheets.clear()
             st.session_state['refresh_requested']=True
         with st.expander('Más herramientas',expanded=False):
-            st.caption('Evita operaciones simultáneas sobre las mismas partidas.')
+            st.caption('Los guardados se validan de forma conjunta antes de registrar.')
             for label in ['Catálogos y reglas','Auditoría','Trazabilidad']:
                 st.button(label,key='admin_'+label,use_container_width=True,on_click=set_admin,args=(label,))
         if practice_active():
@@ -5718,8 +5854,7 @@ def main():
             st.button('Manual en vivo',key='guide_sidebar_open',on_click=guide_intro,use_container_width=True,**({'icon':':material/help_outline:'} if supports_icon else {}))
         if practice_active():
             st.warning('PRÁCTICA · datos ficticios. Ningún registro va a Google Sheets.')
-    if show_write_recovery(): return
-    if st.session_state.get('practice_intro'):
+    if st.session_state.get('practice_intro') and not st.session_state.get('qa_uncertain30'):
         show_practice_intro()
         return
     try:
@@ -5740,6 +5875,12 @@ def main():
             read_sheets.clear(); setup.clear(); workbook.clear(); st.rerun()
         st.markdown('<footer class="institutional-footer"><strong>Desarrollado por Gerencia de Planeamiento Estratégico</strong><small>Grupo Don Pollo</small></footer>',unsafe_allow_html=True)
         st.stop()
+    try:
+        if show_write_recovery(data): return
+    except Exception as exc:
+        header("Verificar operación","No se pudo validar el diario. No se habilitarán escrituras.")
+        friendly_error(exc,reading=True)
+        return
     if st.session_state.get("main_nav53")=="Confirmar" and not st.session_state.get("admin_view"):
         normalize_load_navigation(data,scope)
     if practice_active():
