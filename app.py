@@ -3053,8 +3053,9 @@ def valid_qty(v):
     return number(v, -1)
 
 
-@st.cache_data(show_spinner=False, max_entries=8)
 def read_stock_excel(blob):
+    # No cachear resultados de validación: las reglas de lotes pueden cambiar
+    # sin cambiar el cuerpo del lector ni el archivo subido.
     rows=excel_xlsx_rows(blob,'Stock')
     out, issues, declared, current_plant, cutoff = [], [], [], '', None
     active=False
@@ -3105,8 +3106,9 @@ def read_stock_excel(blob):
     return out,cutoff,issues
 
 
-@st.cache_data(show_spinner=False, max_entries=8)
 def read_plan_excel(blob):
+    # Validar siempre con las reglas de lotes de la revisión en ejecución.
+    # st.cache_data no invalida necesariamente cambios de funciones auxiliares.
     rows=excel_xlsx_rows(blob,'TD')
     out,issues=[],[]; plant,day,lot,age,gen='', '', '', 0, ''; active=False
     totals=[]; byday=defaultdict(int); grand=None
@@ -3135,8 +3137,15 @@ def read_plan_excel(blob):
                 issues.append(f'TD fila {f}: cantidad sin fecha de postura (revisar subtotal).')
             continue
         posture=epoch_excel(r['F']); q=valid_qty(r.get('H')); yr,base,suffix=lot_parts(lot)
-        if not plant or not base or not parse_date(day) or not parse_date(posture) or posture>day or q<=0:
-            issues.append(f'TD fila {f}: planta, lote, fecha o cantidad inválidos.'); continue
+        problems=[]
+        if not plant: problems.append('planta A no reconocida')
+        if not base: problems.append('lote C no reconocido')
+        if not parse_date(day): problems.append('fecha de carga B inválida')
+        if not parse_date(posture): problems.append('fecha de postura F inválida')
+        if parse_date(day) and parse_date(posture) and posture>day: problems.append('postura posterior a carga')
+        if q<=0: problems.append('cantidad H no válida')
+        if problems:
+            issues.append(f'TD fila {f} · lote {lot or "sin lote"}: '+', '.join(problems)); continue
         out.append(dict(fila=f,planta=plant,fecha_carga=day,lote=lot,base=base,sufijo=suffix,anio=yr,fecha_postura=posture,
                         edad_repro=age,cantidad=q,incubadora=source_id(r.get('L')),genetica=gen))
         byday[(plant,day)]+=q
@@ -3237,8 +3246,8 @@ def read_plan_cache(blob):
         return out,dict(errors),''
 
 
-@st.cache_data(show_spinner=False,max_entries=8)
 def read_plan_catalog(blob):
+    # No almacenar validaciones antiguas ni reutilizar errores de otra revisión.
     visible,issues=read_plan_excel(blob)
     if issues: return visible,visible,issues,{},''
     for r in visible:
@@ -3788,8 +3797,8 @@ def show_planning(data,scope,mode=None):
         mode=ui_choice('Proceso',['Importar programación','Seguimiento y carga real'],key='plan5_mode')
     if mode=='Importar programación':
         steps=st.empty(); import_steps60(steps,1)
-        file_intro60('Programación de carga','Excel de Planeamiento · hoja TD · XLSX o XLSM')
-        upload=st.file_uploader('PROGRAMACIÓN CARGA H.I. · hoja TD',type=['xlsx','xlsm'],key='plan5_file_'+str(st.session_state.get('confirm_epoch',0)))
+        file_intro60('Programación de carga','Excel de Planeamiento · hoja TD · XLSX o XLSM · Rev. 24')
+        upload=st.file_uploader('PROGRAMACIÓN CARGA H.I. · hoja TD',type=['xlsx','xlsm'],key='plan24_file_'+str(st.session_state.get('confirm_epoch',0)))
         upload = practice_upload(upload, 'plan')
         if not upload:
             st.caption('Archivo esperado: PROGRAMACIÓN CARGA H.I. · hoja TD. No se descontará inventario al importar.')
@@ -3805,6 +3814,7 @@ def show_planning(data,scope,mode=None):
                 for issue in issues: st.write(issue)
             return
         if source_note: st.caption(source_note)
+        st.caption(f'TD validada · {len(visible)} líneas · {fmt(sum(r["cantidad"] for r in visible))} HI en la vista guardada de Excel.')
         digest=hashlib.sha256(upload.getvalue()).hexdigest()
         rows,chosen=plan_import_filters(allrows,visible,scope,digest)
         if not rows:
