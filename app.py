@@ -5,7 +5,7 @@ No utiliza SQL. No sobrescribe hojas antiguas: crea cuatro hojas IT5_*.
 
 Integridad: movimientos inmutables, saldo derivado del kardex, escritura multihoja
 mediante Google Sheets spreadsheets.batchUpdate (appendCells), IDs idempotentes.
-Rev. 35 Excellence | Operational Intelligence. Barrera QA y diario IT5_Registro conservados.
+Rev. 36 Excellence | Seguridad y rendimiento. Barrera QA y diario IT5_Registro conservados.
 No equivale a una BD transaccional: requiere que todos los escritores usen esta revisión.
 La concurrencia de la API y la recuperación deben probarse en una copia de producción.
 """
@@ -21,6 +21,8 @@ import inspect
 import json
 import logging
 import threading
+import time
+import hmac
 import math
 import os
 from pathlib import Path
@@ -1030,11 +1032,27 @@ def qa_read(book):
     return apply_age_events(read_sheets_raw(book))
 
 
+def qa_journal_read(book):
+    # Solo la hoja de registro para preflight; no sustituye la lectura completa bajo barrera.
+    values=batch_values(['IT5_Registro'],book=book)[0]
+    if not values or values[0]!=PHYSICAL['IT5_Registro']:
+        raise RuntimeError('Encabezados incompatibles: IT5_Registro.')
+    data={'parametros':[]}
+    for raw in values[1:]:
+        row=(raw+['']*4)[:4]
+        if row[0]!='parametros': continue
+        payload=json.loads(row[3])
+        if not isinstance(payload,dict) or txt(payload.get('id_parametro'))!=txt(row[1]):
+            raise RuntimeError('Registro inconsistente en IT5_Registro.')
+        if payload.get('clave')==QA_JOURNAL: data['parametros'].append(payload)
+    return data
+
+
 def qa_guarded_write(groups,book,sheet_map,precondition=None,builder=None):
     # No hay reintentos automáticos de la escritura. La lectura después de adquirir
     # la barrera evita validar con un saldo anterior al último escritor.
     journal=qa_new_journal(groups); ref=journal['ref']
-    if qa_pending(qa_read(book)):
+    if qa_pending(qa_journal_read(book)):
         raise BusyWrite('Hay otra operación en curso o pendiente de verificar. Actualiza los datos antes de continuar.')
     try:
         qa_begin(book,sheet_map,journal)
@@ -1071,6 +1089,184 @@ def qa_guarded_write(groups,book,sheet_map,precondition=None,builder=None):
         raise UncertainWrite('No se pudo confirmar el guardado. Verifica la operación antes de volver a registrar.') from exc
 
 
+# Rev. 36: autenticación local configurable en Secrets; no se guardan claves en Sheets.
+AUTH_ROLES = {'administrador':'Administrador','control':'Control de Gestión',
+              'planeamiento':'Planeamiento','incubacion':'Incubación'}
+AUTH_KEY = 'auth36_identity'
+AUTH_IDLE_SECONDS = 1800
+AUTH_ITERATIONS = 600000
+
+
+def auth36_config():
+    # Ausencia de configuración conserva el despliegue anterior (modo transición).
+    # Si existe una sección, nunca se degrada silenciosamente por un error de configuración.
+    cfg = st.secrets.get('incubatrack_auth', None)
+    if cfg is None: return None
+    if cfg.get('enabled') is not True:
+        raise ValueError('Configuración de acceso incompleta. Revisa incubatrack_auth en Secrets.')
+    users = {}
+    for login, raw in cfg.get('users', {}).items():
+        login = txt(login).lower()
+        role, plant, name = (txt(raw.get(k)) for k in ('role','plant','name'))
+        password_hash = txt(raw.get('password_hash'))
+        if (not re.fullmatch(r'[a-z0-9._@-]{1,100}',login) or login in users or role not in AUTH_ROLES
+                or plant not in ('REG',*PLANTAS) or not name or len(name)>150
+                or not re.fullmatch(r'[0-9a-f]{32}:[0-9a-f]{64}',password_hash)
+                or (role=='administrador' and plant!='REG')):
+            raise ValueError('Configuración de usuarios inválida. Revisa Secrets.')
+        if raw.get('active',True) is not True: continue
+        users[login] = dict(login=login,role=role,plant=plant,name=name,password_hash=password_hash)
+    if not any(u['role']=='administrador' for u in users.values()):
+        raise ValueError('Configura al menos un administrador regional activo.')
+    return users
+
+
+def auth36_fingerprint(user):
+    return hashlib.sha256(json.dumps(user,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+
+
+def auth36_verify(password, encoded):
+    if not isinstance(password,str) or len(password)>1024: return False
+    try:
+        salt, expected = encoded.split(':')
+        actual = hashlib.pbkdf2_hmac('sha256',password.encode(),bytes.fromhex(salt),AUTH_ITERATIONS)
+        return hmac.compare_digest(actual,bytes.fromhex(expected))
+    except (ValueError,TypeError): return False
+
+
+@st.cache_resource(show_spinner=False)
+def auth36_attempts():
+    return threading.Lock(), {}
+
+
+def auth36_login(users, login, password):
+    login = txt(login).lower(); user = users.get(login)
+    key = login if user else '__unknown__'
+    lock, attempts = auth36_attempts()
+    with lock:
+        tick = time.monotonic(); count, until, last = attempts.get(key,(0,0,0))
+        if tick < until: return None
+        if tick-last>600: count=0
+        # Serializa comprobaciones de contraseña en este proceso; el límite no es distribuido.
+        encoded = user['password_hash'] if user else '0'*32+':'+'0'*64
+        valid = auth36_verify(password,encoded) and user is not None
+        if not valid:
+            count+=1; attempts[key]=(count,tick+30 if count>=5 else 0,tick); return None
+        attempts.pop(key,None)
+    return dict(login=login, fingerprint=auth36_fingerprint(user), last=time.monotonic())
+
+
+def auth36_user(*, touch=False):
+    users = auth36_config()
+    if users is None: return None
+    state = st.session_state.get(AUTH_KEY) or {}
+    user = users.get(state.get('login'))
+    if (not user or state.get('fingerprint')!=auth36_fingerprint(user)
+            or time.monotonic()-state.get('last',-1e9)>AUTH_IDLE_SECONDS):
+        raise PermissionError('Sesión vencida o acceso no autorizado.')
+    if touch: state['last']=time.monotonic()
+    return {k:v for k,v in user.items() if k!='password_hash'}
+
+
+def auth36_logout():
+    for key in list(st.session_state.keys()): del st.session_state[key]
+
+
+def auth36_gate():
+    try: users=auth36_config()
+    except Exception:
+        st.error('No se pudo validar la configuración de acceso. Solicita revisión al administrador.'); return False
+    if users is None: return True
+    try: auth36_user(touch=True); return True
+    except PermissionError:
+        if AUTH_KEY in st.session_state: auth36_logout()
+    header('IncubaTrack','SMART PRO · EXCELLENCE · Acceso autorizado')
+    with st.form('auth36_login_form',clear_on_submit=True):
+        login=st.text_input('Usuario'); password=st.text_input('Contraseña',type='password')
+        submit=st.form_submit_button('Ingresar',type='primary',use_container_width=True)
+    if submit:
+        identity=auth36_login(users,login,password)
+        if identity:
+            st.session_state[AUTH_KEY]=identity; st.rerun()
+        else: st.error('No se pudo ingresar. Verifica tus datos o vuelve a intentarlo en unos segundos.')
+    return False
+
+
+def auth36_view(data):
+    if practice_active(): return data
+    user=auth36_user()
+    if not user or user['plant']=='REG': return data
+    plant=user['plant']; view={**data}
+    for kind in ('plantas','almacenes','maquinas'):
+        view[kind]=[r for r in data[kind] if r.get('id_planta')==plant]
+    for kind in ('partidas','movimientos','planes','parametros'):
+        view[kind]=[r for r in data[kind] if r.get('planta')==plant]
+    # El perfil de una sola planta no opera transferencias entre plantas. Se evita
+    # mostrar información de contrapartes fuera de su ámbito; regional las gestiona.
+    view['transferencias']=[]; view['lineas']=[]; view['confirmaciones']=[]
+    ids={r['id_partida'] for r in view['partidas']}
+    view['conteos']=[r for r in data['conteos'] if r.get('id_partida') in ids]
+    return view
+
+
+def auth36_allowed(*roles):
+    if practice_active(): return True
+    user=auth36_user()
+    return not user or user['role'] in roles
+
+
+def auth36_label(user):
+    return f"{user['name']} [{user['login']}]"
+
+
+def auth36_groups(groups):
+    user=auth36_user()
+    if not user: return groups
+    # La identidad registrada procede de la sesión, no del texto de un formulario.
+    out={k:[dict(r) for r in rs] for k,rs in groups.items()}
+    for rows in out.values():
+        for r in rows:
+            if 'responsable' in r: r['responsable']=auth36_label(user)
+    return out
+
+
+def auth36_authorize(data,groups):
+    user=auth36_user()
+    if not user: return
+    role, plant=user['role'],user['plant']
+    kinds={k for k,rows in groups.items() if rows}
+    if not kinds: return
+    if role=='control': raise ValueError('Tu perfil es de consulta y auditoría; no permite modificar registros.')
+    if role=='planeamiento' and kinds-{'planes'}: raise ValueError('Planeamiento solo puede guardar programación.')
+    if role=='incubacion':
+        if kinds-{'partidas','movimientos','transferencias','lineas','confirmaciones','conteos','parametros'}:
+            raise ValueError('Esta operación requiere autorización de Administración.')
+        for r in groups.get('parametros',[]):
+            if r.get('clave') not in (MACHINE_EVENT,PUC_FORECAST):
+                raise ValueError('La configuración o corrección requiere Administración.')
+        for r in groups.get('movimientos',[]):
+            if r.get('tipo')==REVERSAL_KIND or norm(r.get('causa'))=='CORRECCION DE CARGA':
+                raise ValueError('Las correcciones de carga requieren Administración.')
+    if plant=='REG': return
+    if kinds & {'transferencias','lineas','confirmaciones'}:
+        raise ValueError('Las transferencias entre plantas requieren un operador regional autorizado.')
+    parts={r['id_partida']:r for r in data['partidas']}
+    parts.update({r['id_partida']:r for r in groups.get('partidas',[])})
+    for kind,rows in groups.items():
+        for r in rows:
+            actual=r.get('planta') or r.get('id_planta')
+            if kind=='conteos': actual=parts.get(r.get('id_partida'),{}).get('planta')
+            if actual!=plant: raise ValueError('No tienes permiso para registrar operaciones en esta planta.')
+            if kind=='movimientos' and parts.get(r.get('id_partida'),{}).get('planta')!=plant:
+                raise ValueError('La partida no pertenece a tu planta autorizada.')
+
+
+def perf36_record(label, started):
+    elapsed=round((time.perf_counter()-started)*1000,1)
+    log=st.session_state.setdefault('perf36_log',[])
+    log.append((label,elapsed)); del log[:-30]
+
+
 def batch_write(groups,book=None,sheet_map=None,*,precondition=None):
     if practice_active():
         data=practice_data()
@@ -1082,7 +1278,17 @@ def batch_write(groups,book=None,sheet_map=None,*,precondition=None):
             raise UncertainWrite('Existe una operación pendiente de verificación.')
         book=book if book is not None else workbook()
         sheet_map=sheet_map if sheet_map is not None else setup()
-        return qa_guarded_write(groups,book,sheet_map,precondition)
+        groups=auth36_groups(groups)
+        user=auth36_user()
+        if user and user['role']=='control': raise ValueError('Tu perfil es de consulta y auditoría; no permite modificar registros.')
+        if user and user['role']=='planeamiento' and any(k!='planes' and v for k,v in groups.items()):
+            raise ValueError('Planeamiento solo puede guardar programación.')
+        def secured(current):
+            auth36_authorize(current,groups)
+            if precondition: precondition(current)
+        started=time.perf_counter()
+        try: return qa_guarded_write(groups,book,sheet_map,secured)
+        finally: perf36_record('Guardado (validación y API)',started)
 
 
 def _batch_write_unlocked(groups, book=None, sheet_map=None, *, before=()):
@@ -1148,7 +1354,7 @@ def read_fresh():
     if practice_active():
         return practice_data()
     read_sheets.clear()
-    return apply_age_events(read_sheets())
+    return auth36_view(apply_age_events(read_sheets()))
 
 
 def require_unique(data, key, field, value):
@@ -2962,6 +3168,8 @@ def unified_commit(data,lines,plant,wh,actual,mid,plan_day,doc,operator,obs):
     result(f'Carga registrada: {fmt(sum(number(r["cantidad"]) for r in moves))} HI · {mid}. Stock actualizado; incubadora ocupada.',None,(plant,actual.isoformat()))
 
 def show_loads(data, scope):
+    if not auth36_allowed('administrador','incubacion'):
+        st.info('Tu perfil permite consultar cargas, pero no registrar su ejecución.'); return
     header("Nueva carga", "Selecciona los huevos y confirma la carga real de la incubadora.")
     route=st.session_state.get('one_manual_route15')
     if isinstance(route,(tuple,list)) and len(route)==2:
@@ -3076,6 +3284,9 @@ def pending_transfer_lines(data, cutoff=None, scope="REG"):
 
 
 def show_transfers(data, scope):
+    user=None if practice_active() else auth36_user()
+    if user and user['plant']!='REG':
+        st.info('Las transferencias entre plantas se gestionan con un perfil regional autorizado.'); return
     header("Transferencias entre plantas", "Despacho → tránsito → confirmación en destino. Solo los huevos conformes ingresan al inventario receptor.")
     tab1,tab2,tab3 = st.tabs(["Despachar", "Confirmar llegada", "Seguimiento"])
     with tab1:
@@ -3497,7 +3708,7 @@ def show_audit(data,scope):
                     csv_download('Exportar datos pendientes (CSV)',missing,'incubatrack_calidad_pendiente.csv')
                 else: st.caption('Todos los campos evaluados están completos.')
             else: st.caption('Sin stock positivo para evaluar.')
-        show_age_completion(data,current,scope)
+        if auth36_allowed('administrador'): show_age_completion(data,current,scope)
         issues = operational_audit35(data,scope)
         critical=sum(r['Severidad']=='CRÍTICA' for r in issues)
         st.markdown('<div class="oi-panel"><div class="oi-title">Control de integridad</div><div class="oi-grid"><div><small>Hallazgos críticos</small><b>'+fmt(critical)+'</b></div><div><small>Por revisar</small><b>'+fmt(len(issues)-critical)+'</b></div></div></div>',unsafe_allow_html=True)
@@ -3508,10 +3719,17 @@ def show_audit(data,scope):
             filtered=[r for r in issues if level=='Todas' or r['Severidad']==level]
             frame(filtered, min(470,80+35*len(filtered)))
             csv_download('Exportar incidencias',filtered,'incubatrack_incidencias.csv')
-        st.caption("La auditoría es documental. El campo Responsable se escribe manualmente hasta implementar autenticación real.")
+        st.caption("Auditoría documental. La identidad se vincula a la sesión si el acceso autenticado está habilitado.")
     with tab3:
+        if auth36_allowed('administrador','control'):
+            with st.expander('Rendimiento de esta sesión'):
+                samples=st.session_state.get('perf36_log',[])
+                st.caption('Tiempos medidos en este servidor; la consulta puede utilizar caché. No son pruebas de carga ni métricas de otros usuarios.')
+                if samples:
+                    frame([{'Operación':label,'Tiempo (ms)':ms} for label,ms in reversed(samples)],250)
+                else: st.caption('Aún no hay mediciones.')
         frame(data["conteos"][-100:][::-1],460)
-        if scope=='REG':
+        if scope=='REG' and auth36_allowed('administrador'):
             with st.expander('Respaldo de registros'):
                 st.caption('Copia de las cuatro hojas lógicas de las tres plantas, al momento de la última lectura. Contiene información interna; guarda el archivo en un lugar autorizado. No incluye credenciales ni restaura datos automáticamente.')
                 payload={'version':'IT5','lectura':data.get('_read_at',''),'registros':{k:data[k] for k in TABLAS}}
@@ -3519,6 +3737,7 @@ def show_audit(data,scope):
 
 
 def show_catalogs(data,scope):
+    if not auth36_allowed('administrador'): st.info('Configuración reservada a Administración.'); return
     header("Catálogos y reglas", "Configura almacenes y máquinas por planta y consulta la regla de almacenamiento.")
     t1,t2,t3 = st.tabs(["Almacenes","Incubadoras","Parámetros"])
     with t1:
@@ -4468,8 +4687,10 @@ def show_planning(data,scope,mode=None):
     if mode is None:
         mode=ui_choice('Proceso',['Importar programación','Seguimiento'],key='plan5_mode')
     if mode=='Importar programación':
+        if not auth36_allowed('administrador','planeamiento'):
+            show_plan_followup26(data,scope); return
         steps=st.empty(); import_steps60(steps,1)
-        file_intro60('Programación de carga','Excel de Planeamiento · hoja TD · XLSX o XLSM · Rev. 35')
+        file_intro60('Programación de carga','Excel de Planeamiento · hoja TD · XLSX o XLSM · Rev. 36')
         upload=st.file_uploader('PROGRAMACIÓN CARGA H.I. · hoja TD',type=['xlsx','xlsm'],key='plan24_file_'+str(st.session_state.get('confirm_epoch',0)))
         upload = practice_upload(upload, 'plan')
         if not upload:
@@ -4765,8 +4986,9 @@ def show_simulators34(data,scope):
 def show_plan_followup26(data, scope):
     plans=latest_plans(data,scope)
     if not plans:
-        empty_state('No hay programación disponible','Importa el Excel de Planeamiento para comenzar.')
-        st.button('Importar Excel',on_click=set_plan_mode13,args=('Importar',),key='plan26_empty')
+        empty_state('No hay programación disponible','Consulta a Planeamiento si aún no se ha registrado un plan.')
+        if auth36_allowed('administrador','planeamiento'):
+            st.button('Importar Excel',on_click=set_plan_mode13,args=('Importar',),key='plan26_empty')
         return
     plants=sorted({p['planta'] for p in plans if p['planta'] in PLANTAS})
     if not plants:
@@ -5191,6 +5413,9 @@ def ui_choice(label, options, *, key, index=0, format_func=str, show_label=True,
 
 
 def show_import53(data,scope):
+    if not auth36_allowed('administrador','incubacion'):
+        header('Stock HI','Consulta de existencias · perfil de solo lectura para inventario.')
+        show_stock_simple(data,scope,view='Existencias'); return
     header('Stock HI','Importa el inventario físico o registra una nueva recepción de huevos.')
     options={'Stock HI':'Importar Excel','Recepción':'Registrar recepción'}
     if st.session_state.get('import_kind53') not in options:
@@ -5325,7 +5550,7 @@ def show_machine_availability(data, scope):
     if plant=='PUC':
         with st.expander('Disponibilidad proyectada · próximos 7 días'):
             st.markdown(puc_calendar_markup(data),unsafe_allow_html=True)
-        show_puc_existing(data,machines,states)
+        if auth36_allowed('administrador','incubacion'): show_puc_existing(data,machines,states)
     view=ui_choice('Estado de incubadora',list(labels),format_func=labels.__getitem__,key=context_key('inc_filter',plant),show_label=False)
     visible=[m for m in machines if view=='Todas' or states[m['id_maquina']]['status']=={'Libres':'Disponible','Ocupadas':'Ocupada'}.get(view)]
     if not visible:
@@ -5375,7 +5600,7 @@ def show_machine_availability(data, scope):
                 card_kwargs={'key':card_key} if 'key' in inspect.signature(st.container).parameters else {}
                 with st.container(border=True,**card_kwargs):
                     st.markdown(incubation_tile_markup(data,plant,mid,states[mid],volumes.get(mid),selected_now),unsafe_allow_html=True)
-                    st.button('Ver ciclo' if is_busy else 'Cargar',key=context_key('inc_tile',plant,mid),use_container_width=True,on_click=incubation_action,args=(plant,mid,is_busy),help=('Consultar ciclo de ' if is_busy else 'Preparar carga en ')+mid)
+                    st.button('Ver ciclo' if is_busy else 'Cargar',key=context_key('inc_tile',plant,mid),use_container_width=True,disabled=not is_busy and not auth36_allowed('administrador','incubacion'),on_click=incubation_action,args=(plant,mid,is_busy),help=('Consultar ciclo de ' if is_busy else 'Preparar carga en ')+mid)
     with st.expander('Historial de ciclos'):
         ids=[m['id_maquina'] for m in machines]
         mid=st.selectbox('Incubadora',ids,index=ids.index(selected) if selected in ids else None,placeholder='Selecciona una máquina',key=context_key('one_history',plant))
@@ -5487,6 +5712,14 @@ def show_incubation_detail(data,plant,mid,state):
                 st.caption('Estimación según la duración configurada. Confirma la disponibilidad física antes de liberar.')
             st.caption('Orden de carga: '+(state.get('doc') or 'Sin registro')+' · Responsable: '+(state.get('operator') or 'Sin registro'))
             if qty is None: st.caption('El historial no permite identificar con certeza el volumen de este ciclo. Consulta Kardex.')
+            if not auth36_allowed('administrador','incubacion'):
+                if plant=='PUC':
+                    forecast=puc_forecast(data,mid,state)
+                    ready=puc_ready_estimate(data,mid,state)
+                    st.caption('Transferencia prevista: '+(ready.strftime('%d/%m/%Y') if ready else 'Por confirmar'))
+                    if puc_forecast_warning(state,forecast): st.warning('Revisar duración de incubación y previsión de Nacedoras.')
+                with st.expander('Historial de ciclos'): show_incubation_history(data,mid)
+                return
             if plant=='PUC':
                 show_puc_cycle_controls(data,mid,state)
                 with st.expander('Historial de ciclos'): show_incubation_history(data,mid)
@@ -5564,7 +5797,7 @@ def show_confirm53(data,scope):
         show_machine_availability(data,scope)
         return
     plans=latest_plans(data,scope)
-    importing=st.session_state.get('smart_plan_mode13')=='Importar' or not plans
+    importing=auth36_allowed('administrador','planeamiento') and (st.session_state.get('smart_plan_mode13')=='Importar' or not plans)
     if importing:
         if plans:
             st.button('← Volver a programación',key='plan13_back',on_click=set_plan_mode13,args=('Seguimiento',))
@@ -5577,7 +5810,7 @@ def show_confirm53(data,scope):
             st.markdown('**Programación de carga**')
             st.caption('Importa el plan y consulta su avance. Las cargas reales se registran desde Incubadoras.')
         with b:
-            st.button('Importar Excel',key='plan13_import',on_click=set_plan_mode13,args=('Importar',),use_container_width=True)
+            if auth36_allowed('administrador','planeamiento'): st.button('Importar Excel',key='plan13_import',on_click=set_plan_mode13,args=('Importar',),use_container_width=True)
         show_plan_followup26(data,scope)
 
 
@@ -5842,6 +6075,7 @@ def show_load_simple(data,scope):
 
 
 def show_load_correction(data, scope):
+    if not auth36_allowed('administrador'): return
     with st.expander('Corregir o revertir una carga'):
         st.caption('Corrige una línea de carga registrada. Se conserva la original y se registra una reversión y, si corresponde, una nueva salida en la fecha efectiva original. Solo para errores de registro, no para devoluciones físicas.')
         active=[m for m in effective_loads(data) if scope=='REG' or m['planta']==scope]
@@ -5876,7 +6110,7 @@ def show_load_correction(data, scope):
 
 def show_moves_simple(data,scope,view=None):
     if view is None:
-        options=['Kardex','Transferencia','Baja / ajuste','Conteo físico']
+        options=['Kardex','Transferencia','Baja / ajuste','Conteo físico'] if auth36_allowed('administrador','incubacion') else ['Kardex']
         if st.session_state.get('moves_view51') not in options: st.session_state['moves_view51']='Kardex'
         view=ui_choice('Operación',options,key='moves_view51',show_label=False)
     if view=='Transferencia': show_transfers(data,scope)
@@ -5995,13 +6229,14 @@ def guide_cancel_intro():
 
 def guide_start():
     # Se preserva el contexto real, pero se descartan los borradores (aviso previo).
-    keep = {k:st.session_state[k] for k in ("global_plant","operador","main_nav53","admin_view","import_kind53","consult_kind53","quality_index_session","smart_load_view","smart_plan_mode13","one_manual_route15","unified_requested_day","qa_uncertain30") if k in st.session_state}
+    keep = {k:st.session_state[k] for k in (AUTH_KEY,"global_plant","operador","main_nav53","admin_view","import_kind53","consult_kind53","quality_index_session","smart_load_view","smart_plan_mode13","one_manual_route15","unified_requested_day","qa_uncertain30") if k in st.session_state}
     for k in list(st.session_state.keys()):
         del st.session_state[k]
     st.session_state.update({"practice_active":True,"practice_restore":keep,
         "practice_day":now().date(),"practice_db":practice_blank(),"practice_write_count":0,
         "global_plant":"PUC","operador":"Operador de práctica","live_guide_step":0,
         "practice_visited":[],"practice_reviewed":[],"practice_samples":{}})
+    if AUTH_KEY in keep: st.session_state[AUTH_KEY]=keep[AUTH_KEY]
     go_page("Inicio")
 
 
@@ -6011,6 +6246,7 @@ def guide_close():
         guide_cancel_intro()
         return
     restore = dict(st.session_state.get("practice_restore", {}))
+    if AUTH_KEY in st.session_state: restore[AUTH_KEY]=st.session_state[AUTH_KEY]
     for k in list(st.session_state.keys()):
         del st.session_state[k]
     st.session_state.update(restore)
@@ -6294,6 +6530,7 @@ def dismiss_receipt60():
 
 
 def qa_cancel_recovery(book,sheet_map,journal,reason):
+    if not auth36_allowed('administrador'): raise ValueError('La recuperación requiere Administración.')
     fresh=qa_read(book); ref=journal['ref']
     if qa_state(fresh,ref)!='OPEN': return qa_state(fresh,ref)
     start=parse_dt(journal.get('created'))
@@ -6334,12 +6571,13 @@ def show_write_recovery(data):
             return True
     if not pending: return False
     ref=pending['ref']; started=parse_dt(pending.get('created'))
+    user=auth36_user(); can_detail=not user or user['role']=='administrador' or user['plant']=='REG'
     header('Verificar operación','Hay un guardado en curso o pendiente. No se permiten nuevas escrituras hasta resolverlo.')
-    st.caption('Referencia: '+ref+' · '+txt(pending.get('created'))+' · '+txt(pending.get('operator')))
-    if pending.get('documents'): st.caption('Documento: '+', '.join(pending['documents']))
+    st.caption('Referencia: '+ref+' · '+txt(pending.get('created'))+((' · '+txt(pending.get('operator'))) if can_detail else ''))
+    if can_detail and pending.get('documents'): st.caption('Documento: '+', '.join(pending['documents']))
     if st.button('Verificar operación',type='primary',key='qa_verify',use_container_width=True):
         read_sheets.clear(); setup.clear(); st.rerun()
-    if started and now().replace(tzinfo=None)-started>=timedelta(minutes=QA_RECOVERY_MINUTES):
+    if auth36_allowed('administrador') and started and now().replace(tzinfo=None)-started>=timedelta(minutes=QA_RECOVERY_MINUTES):
         with st.expander('Recuperación supervisada · Control de Gestión'):
             st.caption('Si el servidor se reinició o el operador perdió conexión, comprueba primero que no hay una operación en curso. No se reenvían movimientos automáticamente.')
             operator=txt(st.session_state.get('operador'))
@@ -6353,12 +6591,12 @@ def show_write_recovery(data):
                     st.session_state['notice']='Operación cerrada sin reenvío.' if outcome=='CANCEL' else 'Operación verificada. Consulta el Kardex antes de continuar.'
                     read_sheets.clear(); setup.clear(); st.rerun()
                 except Exception as exc: friendly_error(exc,reading=True)
-    else: st.caption('Si el guardado sigue pendiente, vuelve a verificar. La recuperación supervisada se habilita después de 10 minutos.')
+    else: st.caption('Si sigue pendiente, vuelve a verificar. Administración puede recuperar la escritura después de 10 minutos.')
     with st.expander('Consultar último estado confirmado (solo lectura)'):
         st.caption('La operación pendiente no se suma al saldo hasta confirmarse. No hay acciones de escritura aquí.')
         current=inventory(data,now().date()); states=machine_states(data)
         scope=st.session_state.get('global_plant','REG')
-        selected=[p for p in PLANTAS if scope in ('REG',p)]
+        selected=[p for p in PLANTAS if scope in ('REG',p) and (not user or user['plant'] in ('REG',p))]
         for p in selected:
             stock=sum(number(x['saldo']) for x in current if x['planta']==p)
             free=len(available_machines(data,p))
@@ -6367,6 +6605,11 @@ def show_write_recovery(data):
 
 
 def main():
+    if not auth36_gate(): return
+    user=auth36_user()
+    if user and not practice_active():
+        st.session_state['operador']=auth36_label(user)
+        if user['plant']!='REG': st.session_state['global_plant']=user['plant']
     next_view=st.session_state.pop('next_view53',None)
     if next_view: go_page(*next_view)
     with st.sidebar:
@@ -6380,14 +6623,23 @@ def main():
             st.button({'Importar':'Stock HI','Confirmar':'Cargas'}.get(label,label),key='nav54_'+label,type='primary' if selected else 'secondary',use_container_width=True,on_click=go_page,args=(label,),**({'icon':icon} if supports_icon else {}))
         st.divider()
         st.markdown('<div class="side-label">CONTEXTO DE TRABAJO</div>',unsafe_allow_html=True)
-        scope=st.selectbox('Planta', ['REG','PUC','TAR','LOR'],format_func=lambda p:'Todas las plantas' if p=='REG' else PLANTAS[p],key='global_plant')
-        st.text_input('Responsable',key='operador',placeholder='Nombre y apellido')
+        choices=['REG','PUC','TAR','LOR'] if not user or practice_active() or user['plant']=='REG' else [user['plant']]
+        if st.session_state.get('global_plant') not in choices: st.session_state['global_plant']=choices[0]
+        scope=st.selectbox('Planta',choices,format_func=lambda p:'Todas las plantas' if p=='REG' else PLANTAS[p],key='global_plant',disabled=len(choices)==1)
+        if user and not practice_active():
+            st.caption(user['name']+' · '+AUTH_ROLES[user['role']])
+            if user['plant']!='REG': st.caption('Transferencias interplanta: gestión regional.')
+            st.button('Cerrar sesión',on_click=auth36_logout,use_container_width=True)
+        else:
+            st.text_input('Responsable',key='operador',placeholder='Nombre y apellido')
+            if not practice_active(): st.caption('Modo transición · acceso sin autenticación. Configura Secrets para proteger el kardex.')
         if st.button('Actualizar datos',use_container_width=True):
             if not practice_active(): read_sheets.clear()
             st.session_state['refresh_requested']=True
         with st.expander('Más herramientas',expanded=False):
             st.caption('Los guardados se validan de forma conjunta antes de registrar.')
             for label in ['Simuladores','Catálogos y reglas','Auditoría','Trazabilidad']:
+                if label=='Catálogos y reglas' and not auth36_allowed('administrador'): continue
                 st.button(label,key='admin_'+label,use_container_width=True,on_click=set_admin,args=(label,))
         if practice_active():
             st.button('Cerrar manual en vivo',key='guide_sidebar_close',on_click=guide_close,use_container_width=True)
@@ -6403,8 +6655,10 @@ def main():
             data=practice_data()
         else:
             with st.spinner('Consultando datos de Incubación…'):
+                started=time.perf_counter()
                 setup()
                 data=apply_age_events(read_sheets())
+                perf36_record('Consulta (incluye caché)',started)
     except Exception as exc:
         if practice_active():
             st.error('No se pudo recuperar la sesión de práctica. Sal y comienza un recorrido nuevo.')
@@ -6418,6 +6672,7 @@ def main():
         st.stop()
     try:
         if show_write_recovery(data): return
+        data=auth36_view(data)
     except Exception as exc:
         header("Verificar operación","No se pudo validar el diario. No se habilitarán escrituras.")
         friendly_error(exc,reading=True)
