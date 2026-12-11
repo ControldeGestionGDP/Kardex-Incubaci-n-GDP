@@ -5,7 +5,7 @@ No utiliza SQL. No sobrescribe hojas antiguas: crea cuatro hojas IT5_*.
 
 Integridad: movimientos inmutables, saldo derivado del kardex, escritura multihoja
 mediante Google Sheets spreadsheets.batchUpdate (appendCells), IDs idempotentes.
-Rev. 34 Excellence | Operational Intelligence. Barrera QA y diario IT5_Registro conservados.
+Rev. 35 Excellence | Operational Intelligence. Barrera QA y diario IT5_Registro conservados.
 No equivale a una BD transaccional: requiere que todos los escritores usen esta revisión.
 La concurrencia de la API y la recuperación deben probarse en una copia de producción.
 """
@@ -2457,6 +2457,18 @@ button:focus-visible, input:focus-visible, [role="combobox"]:focus-visible {outl
 .home-pending-row>div{display:grid;gap:3px;min-width:0;}.home-pending-row small{font-size:.72rem;color:#496b8c;overflow-wrap:anywhere;}.home-pending-row b{font-size:.94rem;font-variant-numeric:tabular-nums;white-space:nowrap;}.home-pending-row strong{font-size:.86rem;overflow-wrap:anywhere;}.home-pending-row.is-overdue{border-left:3px solid #ed701b;}.home-pending-row.is-overdue small{color:#9a530e;}
 .home-pending-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:.81rem;color:#094780;padding:10px 0;border-top:1px solid #e4ebf3;}.home-pending-meta b{font-variant-numeric:tabular-nums;}.home-pending-note{font-size:.73rem;color:#496b8c;line-height:1.4;}.home-pending-progress{display:grid;gap:5px;}.home-pending-progress .activity-track{margin-top:3px;}.home-pending-progress small{font-size:.75rem;color:#496b8c;}
 @media(max-width:420px){.home-pending-row{padding:9px;gap:6px;}.home-pending-row b{font-size:.85rem;}.home-pending-row strong{font-size:.8rem;}}
+/* Rev.35: componentes de consulta, sin afectar el flujo de escritura. */
+[data-testid="stMain"] [data-testid="stCaptionContainer"] p,[data-testid="stMain"] [data-testid="stCaptionContainer"] {color:#496b8c!important;line-height:1.45;}
+.home-grid .home-pending .activity-copy{justify-content:flex-start;flex:0;}
+.qa35-coverage .oi-grid b{font-variant-numeric:tabular-nums;}
+@media(max-width:600px){[data-testid="stMain"] [data-testid="stSelectbox"] [role="combobox"],[data-testid="stMain"] [data-testid="stDateInput"] input{font-size:16px!important;}}
+.qa35-coverage .oi-track{margin:12px 0 8px;}
+.qa35-calendar-scroll{overflow-x:auto;max-width:100%;min-width:0;padding-bottom:5px;}
+.qa35-calendar-row{display:grid;grid-template-columns:minmax(108px,1.6fr) repeat(7,minmax(34px,1fr));gap:4px;align-items:center;min-width:390px;margin:4px 0;font-size:.75rem;}
+.qa35-calendar-row>b{font-size:.75rem;white-space:nowrap;}.qa35-calendar-head{text-align:center;color:#496b8c;}.qa35-calendar-head>span:first-child{text-align:left;}
+.qa35-cell{text-align:center;border-radius:5px;padding:5px 2px;font-weight:650;}.qa35-free{background:#e8eff6;color:#094780;}.qa35-busy{background:#fce8db;color:#91440a;}.qa35-forecast{background:#ffdbbf;color:#91440a;}.qa35-conditional{background:#e7f0f7;color:#094780;border:1px dashed #6994ba;}.qa35-unknown{background:#f1f2f4;color:#596779;}
+.qa35-legend{font-size:.72rem;line-height:1.5;color:#496b8c;margin:9px 0;}.qa35-calendar>small,.qa35-coverage>small{color:#496b8c;font-size:.75rem;line-height:1.4;display:block;}
+@media(max-width:480px){.qa35-calendar{padding:10px;}.qa35-calendar-row{min-width:380px;gap:3px;}.qa35-coverage .oi-grid{grid-template-columns:repeat(2,minmax(0,1fr));}.qa35-coverage .oi-grid b{overflow-wrap:anywhere;}}
 /* Rev.30 QA: espacio para la barra inferior y controles táctiles. */
 @media(max-width:900px){
  [data-testid="stMain"] .st-key-one_review_bar{left:max(12px,env(safe-area-inset-left,0px));right:max(12px,env(safe-area-inset-right,0px));box-sizing:border-box;}
@@ -3383,6 +3395,56 @@ def audit_issues(data):
     return issues
 
 
+def operational_audit35(data,scope):
+    """Controles de solo lectura; los casos históricos ambiguos no se infieren."""
+    issues=[]
+    def add(level,ref,msg,plant=''):
+        if scope=='REG' or scope==plant or not plant:
+            issues.append({'Severidad':level,'Referencia':ref,'Hallazgo':msg})
+    lookup=defaultdict(set)
+    for kind,rows in data.items():
+        if kind not in TABLAS: continue
+        key=TABLAS[kind][1][0]
+        for r in rows:
+            plant=r.get('planta') or r.get('id_planta') or r.get('planta_origen')
+            if plant: lookup[txt(r.get(key))].add(plant)
+    for issue in audit_issues(data):
+        plants=lookup.get(txt(issue['Referencia']),set())
+        if scope=='REG' or not plants or scope in plants: issues.append(issue)
+    plans={p['id_plan']:p for p in data['planes']}; done=executed(data)
+    for pid,qty in done.items():
+        p=plans.get(pid)
+        if not p: continue
+        if qty>number(p['cantidad']): add('CRÍTICA',pid,'Carga vinculada supera la programación',p['planta'])
+    for m in effective_loads(data):
+        pid=txt(m.get('id_plan'))
+        if pid and (pid not in plans or plans[pid]['planta']!=m['planta']): add('CRÍTICA',m['id_movimiento'],'Carga vinculada a programación inexistente o de otra planta',m['planta'])
+    states=machine_states(data); machines={m['id_maquina']:m for m in data['maquinas']}
+    for mid,state in states.items():
+        if state['status']!='Ocupada': continue
+        plant=machines[mid]['id_planta']; cap=machine_capacity(data,plant,mid)
+        if plant=='PUC' and scope in ('REG','PUC'):
+            forecast=puc_forecast(data,mid,state); limit=puc_cycle_limit(state,forecast)
+            if limit and now().replace(tzinfo=None)>limit[1]: add('REVISAR',mid,'Ciclo activo supera 18 días y 12 horas',plant)
+            elif limit and now().replace(tzinfo=None)>limit[0]: add('REVISAR',mid,'Ciclo cerca del límite; confirmar hora de inicio',plant)
+            if puc_forecast_warning(state,forecast): add('REVISAR',mid,puc_forecast_warning(state,forecast),plant)
+            if not puc_ready_estimate(data,mid,state) or puc_ready_estimate(data,mid,state)<now().date(): add('REVISAR',mid,'Ocupación sin previsión de transferencia vigente',plant)
+        if cap is not None and state['cycle'] and not any(r.get('id_parametro')==state['cycle'] and r.get('clave')==MACHINE_EVENT for r in data['parametros']):
+            qty=incubation_cycle_volume(data,mid,state)
+            if qty is not None and qty>cap: add('CRÍTICA',mid,f'Ciclo histórico activo supera capacidad: {fmt(qty)} HI',plant)
+    for r in data['parametros']:
+        if r.get('clave')!=MACHINE_EVENT: continue
+        e=json.loads(r['valor']); mid=e.get('machine'); plant=r.get('planta'); cap=machine_capacity(data,plant,mid)
+        if e.get('action')!='CARGA' or cap is None: continue
+        qty=incubation_cycle_volume(data,mid,dict(cycle=r['id_parametro'],day=parse_date(e.get('day')),doc=e.get('doc','')))
+        if qty is not None and qty>cap: add('CRÍTICA',r['id_parametro'],f'{mid}: ciclo supera capacidad ({fmt(qty)} de {fmt(cap)} HI)',plant)
+    try:
+        pending=qa_pending(data)
+        if pending: add('CRÍTICA',pending['ref'],'Escritura pendiente de verificar (barrera compartida)')
+    except RuntimeError as exc: add('CRÍTICA','IT5_Registro',str(exc))
+    return issues
+
+
 def show_age_completion(data,current,scope):
     pending=[r for r in current if not 0<number(r.get('edad_repro'))<=100]
     with st.expander('Completar edad de reproductora'):
@@ -3436,11 +3498,16 @@ def show_audit(data,scope):
                 else: st.caption('Todos los campos evaluados están completos.')
             else: st.caption('Sin stock positivo para evaluar.')
         show_age_completion(data,current,scope)
-        issues = audit_issues(data)
+        issues = operational_audit35(data,scope)
+        critical=sum(r['Severidad']=='CRÍTICA' for r in issues)
+        st.markdown('<div class="oi-panel"><div class="oi-title">Control de integridad</div><div class="oi-grid"><div><small>Hallazgos críticos</small><b>'+fmt(critical)+'</b></div><div><small>Por revisar</small><b>'+fmt(len(issues)-critical)+'</b></div></div></div>',unsafe_allow_html=True)
         if not issues:
             st.success("No se encontraron incidencias en los controles automatizados.")
         else:
-            frame(issues,470)
+            level=st.selectbox('Severidad',['Todas','CRÍTICA','REVISAR'],key='audit35_level')
+            filtered=[r for r in issues if level=='Todas' or r['Severidad']==level]
+            frame(filtered, min(470,80+35*len(filtered)))
+            csv_download('Exportar incidencias',filtered,'incubatrack_incidencias.csv')
         st.caption("La auditoría es documental. El campo Responsable se escribe manualmente hasta implementar autenticación real.")
     with tab3:
         frame(data["conteos"][-100:][::-1],460)
@@ -4402,7 +4469,7 @@ def show_planning(data,scope,mode=None):
         mode=ui_choice('Proceso',['Importar programación','Seguimiento'],key='plan5_mode')
     if mode=='Importar programación':
         steps=st.empty(); import_steps60(steps,1)
-        file_intro60('Programación de carga','Excel de Planeamiento · hoja TD · XLSX o XLSM · Rev. 34')
+        file_intro60('Programación de carga','Excel de Planeamiento · hoja TD · XLSX o XLSM · Rev. 35')
         upload=st.file_uploader('PROGRAMACIÓN CARGA H.I. · hoja TD',type=['xlsx','xlsm'],key='plan24_file_'+str(st.session_state.get('confirm_epoch',0)))
         upload = practice_upload(upload, 'plan')
         if not upload:
@@ -4578,6 +4645,90 @@ def show_operational_analysis(data,plant,day,pending):
         if m['new_critical']: st.warning(f"{fmt(m['new_critical'])} HI pasarían a estado crítico (13+ días).")
 
 
+def coverage_by_journey(data, plant):
+    """Saldo actual distribuido una sola vez, por identidad, postura y HI OK."""
+    done=executed(data)
+    plans=[p for p in latest_plans(data,plant) if parse_date(p.get('fecha_carga')) and number(p['cantidad'])>done[p['id_plan']]]
+    rows=allocate_preview(data,plans,available_at=now().date())
+    grouped={}
+    for row in rows:
+        day=row['Fecha carga']; g=grouped.setdefault(day,dict(day=day,pending=0,covered=0,short=0))
+        for k,col in [('pending','Pendiente'),('covered','Cubierto simulado'),('short','Faltante simulado')]: g[k]+=row[col]
+    return list(grouped.values())
+
+
+def puc_capacity_horizon(data, days=14, *, coverage=None):
+    """Escenario conservador: cada máquina se utiliza como máximo una vez.
+    Las previsiones son condicionales, nunca disponibilidad física ni reservas.
+    """
+    today=now().date(); end=today+timedelta(days=days-1)
+    states=machine_states(data); machines=active_machines(data,'PUC'); pool=[]; unknown=0
+    for m in machines:
+        mid=m['id_maquina']; state=states[mid]; free=state['status']=='Disponible'
+        ready=puc_ready_estimate(data,mid,state)
+        if ready is None or ready<today:
+            unknown+=1; continue
+        pool.append((ready,not free,mid))
+    pool.sort(); used=set(); rows=[]
+    for g in (coverage if coverage is not None else coverage_by_journey(data,'PUC')):
+        day=parse_date(g['day']); target=max(today,day)
+        if target>end: continue
+        needed=capacity_simulation(g['pending'])['minimum']
+        eligible=[(d,f,mid) for d,f,mid in pool if d<=target and mid not in used]
+        # Priorizar máquinas libres físicamente, luego las previstas.
+        eligible.sort(key=lambda x:(x[1],x[0],x[2]))
+        picked=eligible[:needed]; used.update(x[2] for x in picked)
+        rows.append({**g,'target':target,'required':needed,'physical':sum(not f for _,f,_ in picked),'conditional':sum(f for _,f,_ in picked),'gap':max(0,needed-len(picked))})
+    return rows,unknown
+
+
+def coverage_markup(rows):
+    total=sum(r['pending'] for r in rows); covered=sum(r['covered'] for r in rows); shortage=total-covered
+    if not total: return ''
+    ratio=100*covered/total
+    return f'<div class="oi-panel qa35-coverage"><div class="oi-title">Cobertura de jornadas pendientes</div><div class="oi-grid"><div><small>HI pendientes</small><b>{fmt(total)}</b></div><div><small>HI compatibles</small><b>{fmt(covered)}</b></div><div><small>Faltante estimado</small><b>{fmt(shortage)}</b></div><div><small>Cobertura</small><b>{ratio:.1f}%</b></div></div><div class="oi-track"><i style="width:{ratio:.3f}%"></i></div><small>Stock actual compartido por lote, postura y tipo OK. No reserva ni incluye futuras recepciones. Tratamiento de TRANSITO sin cambios.</small></div>'
+
+
+def show_coverage35(data,plant):
+    rows=coverage_by_journey(data,plant)
+    if not rows: return rows
+    st.markdown(coverage_markup(rows),unsafe_allow_html=True)
+    with st.expander('Cobertura por jornada'):
+        frame([{'Jornada':display_date_short(r['day']),'Pendiente HI':r['pending'],'Compatible HI':r['covered'],'Faltante HI':r['short']} for r in rows],min(410,80+35*len(rows)))
+    return rows
+
+
+def puc_calendar_markup(data,days=7):
+    today=now().date(); dates=[today+timedelta(days=i) for i in range(days)]; states=machine_states(data)
+    machines=sorted(active_machines(data,'PUC'),key=lambda m:m['id_maquina'])
+    head='<div class="qa35-calendar-row qa35-calendar-head"><span>Incubadora</span>'+''.join(f'<span>{d:%d/%m}</span>' for d in dates)+'</div>'
+    body=[]
+    for m in machines:
+        mid=m['id_maquina']; state=states[mid]; free=state['status']=='Disponible'; ready=puc_ready_estimate(data,mid,state)
+        cells=[]
+        for d in dates:
+            if free: kind,label='free','Libre hoy' if d==today else 'Libre en escenario'
+            elif ready is None or ready<today: kind,label='unknown','Sin previsión vigente'
+            elif d<ready: kind,label='busy','Ocupada'
+            elif d==ready: kind,label='forecast','Ocupada · transferencia prevista hoy' if d==today else 'Transferencia prevista'
+            else: kind,label='conditional','Disponible si se confirma'
+            code={"free":"L","unknown":"?","busy":"O","forecast":"T","conditional":"P"}[kind]
+            cells.append(f'<span class="qa35-cell qa35-{kind}" title="{label}" aria-label="{label}">{code}</span>')
+        body.append('<div class="qa35-calendar-row"><b>'+html.escape(mid)+'</b>'+''.join(cells)+'</div>')
+    return '<div class="oi-panel qa35-calendar"><div class="oi-title">Disponibilidad proyectada · 7 días</div><div class="qa35-calendar-scroll">'+head+''.join(body)+'</div><div class="qa35-legend">L · Libre hoy / escenario &nbsp; O · Ocupada &nbsp; T · Transferencia prevista &nbsp; P · Disponibilidad condicional &nbsp; ? · Sin previsión vigente</div><small>No incluye nuevas cargas. Solo la liberación física habilita la máquina.</small></div>'
+
+
+def show_puc_horizon35(data,coverage=None):
+    rows,unknown=puc_capacity_horizon(data,coverage=coverage)
+    if not rows: st.caption('No hay jornadas pendientes dentro del horizonte de 14 días.'); return
+    st.markdown('**Capacidad para jornadas consecutivas · 14 días**')
+    st.caption('Escenario conservador: una máquina por ciclo en todo el horizonte. Incluye jornadas vencidas desde hoy. No asigna máquinas ni verifica restricciones de mezcla o asignaciones explícitas.')
+    frame([{'Jornada':display_date_short(r['day']),'HI pendientes':r['pending'],'Mín. teórico':r['required'],'Libres hoy':r['physical'],'Previstas':r['conditional'],'Faltan':r['gap']} for r in rows],min(420,80+35*len(rows)))
+    gap=sum(r['gap'] for r in rows)
+    if gap: st.warning(f'{gap} incubadora(s) faltantes en el escenario. Revisa las transferencias y la secuencia de cargas.')
+    st.caption(f'{unknown} máquina(s) ocupadas sin previsión vigente, excluidas del escenario. Las transferencias del mismo día requieren confirmar la hora y la liberación.')
+
+
 def show_simulators34(data,scope):
     """Herramientas de consulta independientes del flujo de registro."""
     header('Simuladores','Evalúa la capacidad de carga y anticipa la antigüedad de los HI sin modificar el inventario.')
@@ -4605,6 +4756,10 @@ def show_simulators34(data,scope):
     if plant!='PUC':
         st.caption('El simulador de capacidad fija de 84,480 HI corresponde exclusivamente a Pucacaca. La proyección de antigüedad aplica a la planta seleccionada.')
     show_operational_analysis(data,plant,day,selected)
+    coverage=show_coverage35(data,plant)
+    if plant=='PUC':
+        with st.expander('Capacidad para varias jornadas'):
+            show_puc_horizon35(data,coverage)
 
 
 def show_plan_followup26(data, scope):
@@ -5167,7 +5322,10 @@ def show_machine_availability(data, scope):
     st.markdown('<div class="inc-kpis">'+home_metric56('plant','Incubadoras',n,PLANTAS[plant],'kpi-main')+home_metric56('confirm','Disponibles',free,'Listas para cargar')+home_metric56('age','En incubación',busy,'Pendientes de liberación física' if plant=='PUC' else 'Ciclos activos','kpi-accent')+'</div>',unsafe_allow_html=True)
     st.markdown(f'<div class="inc-occupancy"><div><b>Ocupación de planta</b><strong>{pct:.1f}%</strong></div><div class="inc-track" role="progressbar" aria-label="Ocupación de planta" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{pct:.1f}"><i style="width:{pct:.6f}%"></i></div></div>',unsafe_allow_html=True)
     labels={'Todas':f'Todas ({n})','Libres':f'Libres ({free})','Ocupadas':f'Ocupadas ({busy})'}
-    if plant=='PUC': show_puc_existing(data,machines,states)
+    if plant=='PUC':
+        with st.expander('Disponibilidad proyectada · próximos 7 días'):
+            st.markdown(puc_calendar_markup(data),unsafe_allow_html=True)
+        show_puc_existing(data,machines,states)
     view=ui_choice('Estado de incubadora',list(labels),format_func=labels.__getitem__,key=context_key('inc_filter',plant),show_label=False)
     visible=[m for m in machines if view=='Todas' or states[m['id_maquina']]['status']=={'Libres':'Disponible','Ocupadas':'Ocupada'}.get(view)]
     if not visible:
@@ -6054,6 +6212,14 @@ def excellence_self_test():
     check('Ocupación física sin salida de stock',occupied)
     check('18,5 días y transferencia reprogramable sin habilitar máquina',forecast)
     check('Liberación física directa sin salida de stock',release)
+    def horizon():
+        test=practice_blank(); test['maquinas']=test['maquinas'][:1]
+        for i in range(2):
+            test['planes'].append(fields('planes',dict(id_plan=f'QA-P{i}',version='1',planta='PUC',fecha_carga=(day+timedelta(days=i)).isoformat(),lote='237',fecha_postura=day.isoformat(),cantidad=PUC_CAPACITY)))
+        rows,unknown=puc_capacity_horizon(test)
+        require(len(rows)==2 and rows[0]['physical']==1 and rows[1]['gap']==1 and unknown==0)
+        require(sum(r['short'] for r in rows)==2*PUC_CAPACITY)
+    check('Capacidad consecutiva sin reutilizar máquina ni inventar stock',horizon)
     return checks
 
 
