@@ -640,6 +640,11 @@ CYCLE_DURATION = 'DURACION_INCUBACION_V1'
 def apply_age_events(data):
     """Proyección de metadatos; no modifica los registros originales ni los movimientos."""
     parts={p['id_partida']:dict(p) for p in data['partidas']}
+    for part in parts.values():
+        ext=external_reference(part.get('lote'))
+        if ext:
+            part['granja']=part['procedencia']=SAN_FERNANDO
+            if not txt(part.get('lote_pr')): part['lote_pr']=ext[0]
     for row in data.get('parametros',[]):
         if row.get('clave') != AGE_EVENT: continue
         e=json.loads(row['valor']); part=parts.get(e['partida'])
@@ -791,9 +796,10 @@ class UncertainWrite(RuntimeError):
     pass
 
 
-def batch_write(groups, book=None, sheet_map=None):
+def batch_write(groups, book=None, sheet_map=None, *, precondition=None):
     if practice_active():
         data=practice_data()
+        if precondition: precondition(data)
         smart_validate_write(data,groups)
         return _batch_write_unlocked(add_machine_events(data,groups),book=book,sheet_map=sheet_map)
     if book is not None or sheet_map is not None:
@@ -803,6 +809,7 @@ def batch_write(groups, book=None, sheet_map=None):
         if refined_pending() or st.session_state.get('refined_pending_local'):
             raise UncertainWrite('Existe una operación pendiente de verificación.')
         data=read_fresh()
+        if precondition: precondition(data)
         smart_validate_write(data,groups)
         payload=add_machine_events(data,groups)
         # Resolver conexión y hojas antes de marcar el envío como incierto.
@@ -2249,6 +2256,8 @@ def receipt_reference_options(data, index, lot):
     """Identidades explícitas: no deducir el año PR de la fecha de postura."""
     year,base,_=lot_parts(lot)
     if not base: return []
+    external=external_reference(lot)
+    if external: return [external]
     found=set()
     for pr,farm in index.get(base,[]):
         y,b,_=lot_parts(pr)
@@ -2275,6 +2284,7 @@ def receipt_age_reference(data, pr, farm, posture):
 
 def receipt_lot_display(lot):
     year,base,suffix=lot_parts(lot)
+    if external_lot(lot): return f'{year}-{base}' if year else base
     return ' '.join(filter(None,(base,suffix))) if base else source_id(lot)
 
 
@@ -2304,6 +2314,11 @@ def receipt_groups(data, draft, plant, wh, fecha, doc, operator, token):
         raise ValueError('El almacén ya no está activo en esta planta.')
     parts,moves=[],[]
     for r in draft:
+        ext=external_reference(r.get('lote'))
+        if ext:
+            old_year,_,_=lot_parts(r.get('pr'))
+            ext_year,ext_base,_=lot_parts(r.get('lote'))
+            r={**r,'pr':f'{old_year}-{ext_base}' if old_year and not ext_year else ext[0],'granja':SAN_FERNANDO}
         fp=parse_dt(r.get('postura')); qty=number(r.get('cantidad'),-1); age=number(r.get('edad'),-1)
         if not txt(r.get('lote')) or not fp or fp.date()>fecha or qty<=0 or not 0<=age<=100 or r.get('clase') not in TIPOS_HI:
             raise ValueError('Revisa lote, postura, cantidad, edad y clase de cada partida.')
@@ -2368,7 +2383,7 @@ def show_receipts(data, scope):
             year,base,_=lot_parts(lote)
             if year and base: pr=f'{year}-{base}'
         a,b=st.columns(2,gap='small')
-        farm=a.text_input('Granja / proveedor',value=suggested_farm or (seed.get('farm','') if norm(seed.get('lot'))==norm(lote) else ''),key=lk('farm',lote,pr,suggested_farm))
+        farm=a.text_input('Granja / proveedor',value=suggested_farm or (seed.get('farm','') if norm(seed.get('lot'))==norm(lote) else ''),key=lk('farm',lote,pr,suggested_farm),disabled=bool(external_lot(lote)))
         suggested_age=receipt_age_reference(data,pr,farm,fp)
         age=b.number_input('Edad reproductora (semanas)',min_value=0,max_value=100,value=suggested_age or 0,step=1,key=lk('age',lote,pr,farm,fp,suggested_age))
         st.caption(('Edad sugerida por registros de la misma fecha de postura.' if suggested_age else 'Edad sin referencia verificable: ingrésala si la conoces; 0 significa sin dato.')+f' · {qty/HI_CAJA:,.2f} cajas equivalentes')
@@ -2984,8 +2999,31 @@ def norm(v):
     return re.sub(r'\s+', ' ', ''.join(c for c in unicodedata.normalize('NFD', txt(v).upper()) if unicodedata.category(c) != 'Mn')).strip()
 
 
+SAN_FERNANDO = 'San Fernando'
+
+
+def external_lot(v):
+    """Códigos de compra: RP/C al inicio o SF en el identificador (sin inferir edad)."""
+    raw=norm(source_id(v))
+    m=re.fullmatch(r'(?:(\d{4})\s*-\s*)?([A-Z0-9][A-Z0-9 /_-]*)',raw)
+    if not m: return None
+    year,code=m[1] or '',m[2].strip()
+    if not (code.startswith(('RP','C')) or 'SF' in code): return None
+    # Conservar el código completo, incluyendo ceros, letras y posibles sublotes.
+    return year,code,''
+
+
+def external_reference(v):
+    parts=external_lot(v)
+    if not parts: return None
+    y,b,_=parts
+    return (f'{y}-{b}' if y else b,SAN_FERNANDO)
+
+
 def lot_parts(v):
     """Año PR no equivale necesariamente al año de postura. Conserva sufijos."""
+    external=external_lot(v)
+    if external: return external
     s = norm(source_id(v))
     m = re.fullmatch(r'(?:(\d{4})\s*-\s*)?(\d+)(?:\s+([A-Z0-9 -]+))?', s)
     if not m: return ('','','')
@@ -3024,13 +3062,26 @@ def read_stock_excel(blob):
             active=True; continue
         if a.startswith('TOTAL'):
             if valid_qty(r.get('C'))>=0: declared.append((current_plant,valid_qty(r.get('C'))))
+            elif txt(r.get('C')): issues.append(f'Fila {f}: total de Excel no válido.')
+            active=False
             continue
         if not active: continue
-        if not any(txt(r.get(k)) for k in ('A','B','C','F')): continue
+        if not any(txt(r.get(k)) for k in ('A','B','F')) and (not txt(r.get('C')) or valid_qty(r.get('C'))==0): continue
+        if a.startswith(('NOTA:', 'OBSERVACION:', 'OBSERVACIONES:')) and not any(txt(r.get(k)) for k in ('B','C','F')): continue
         yr,base,suffix=lot_parts(r.get('A'))
-        posture=epoch_excel(r.get('B')); arrival=epoch_excel(r.get('F')); q=valid_qty(r.get('C'))
-        if not base or q<0 or not parse_date(posture) or not parse_date(arrival) or posture>arrival:
-            issues.append(f'Stock fila {f}: lote, cantidad o fechas inválidas.'); continue
+        q=valid_qty(r.get('C'))
+        try: posture=epoch_excel(r.get('B'))
+        except (ValueError,OverflowError,TypeError): posture=''
+        try: arrival=epoch_excel(r.get('F'))
+        except (ValueError,OverflowError,TypeError): arrival=''
+        problems=[]
+        if not base: problems.append('lote A no reconocido')
+        if q<0: problems.append('cantidad C inválida')
+        if not parse_date(posture): problems.append('fecha de postura B inválida')
+        if not parse_date(arrival): problems.append('fecha de llegada F inválida')
+        if parse_date(posture) and parse_date(arrival) and posture>arrival: problems.append('postura posterior a llegada')
+        if problems:
+            issues.append(f'Fila {f} · {txt(r.get("A")) or "sin lote"}: '+', '.join(problems)); continue
         out.append(dict(fila=f,planta=current_plant,lote=source_id(r.get('A')),base=base,sufijo=suffix,anio=yr,
                         postura=posture,llegada=arrival,cantidad=q,observacion=txt(r.get('D'))))
     if not out: issues.append('No se encontraron filas válidas en Stock.')
@@ -3165,6 +3216,10 @@ def choose_quality(rows,index,key):
     resolved={}
     unique=sorted({(r['base'],r['anio']) for r in rows})
     for base,year in unique:
+        external=external_reference(f'{year}-{base}' if year else base)
+        if external:
+            resolved[(base,year)]=external
+            continue
         opts=[(pr,farm) for pr,farm in index.get(base,[]) if not year or pr.startswith(year+'-')]
         # mismo PR y granja repetidos en BD se deduplican; conflictos requieren selección.
         if len(opts)==1: resolved[(base,year)]=opts[0]
@@ -3187,6 +3242,19 @@ def stock_compare(data,rows,plant,wh,cutoff):
     for p in inventory(data,cutoff):
         if p['planta']==plant and p['almacen']==wh: system[stock_key(p['lote'],p['fecha_postura'])]+=p['saldo']
     return [{'Lote':' '.join(filter(None,k[:2])),'Postura':k[2],'Stock Excel':source[k],'Stock sistema':system[k],'Diferencia':source[k]-system[k]} for k in sorted(set(source)|set(system))]
+
+
+def stock_snapshot_signature(data,plant,wh):
+    """Incluye movimientos posteriores al corte y metadatos, para detectar cambios entre vista y guardado."""
+    relevant={k:sorted((r for r in data[k] if r.get('planta')==plant and r.get('almacen')==wh),key=lambda r:txt(r.get(TABLAS[k][1][0]))) for k in ('partidas','movimientos')}
+    return hashlib.sha256(json.dumps(relevant,sort_keys=True,ensure_ascii=False,default=str).encode()).hexdigest()
+
+
+def check_stock_snapshot(data,plant,wh,signature):
+    if stock_snapshot_signature(data,plant,wh)!=signature:
+        raise ValueError('El inventario cambió desde la vista previa. Actualiza datos y revisa el corte antes de guardar.')
+    if not any(w['id_almacen']==wh for w in plant_warehouses(data,plant)):
+        raise ValueError('El almacén seleccionado ya no está activo.')
 
 
 def opening_stock(data,rows,resolved,plant,wh,cutoff,document,operator,allow_unresolved):
@@ -3235,7 +3303,11 @@ def reconciliation_groups(data,rows,resolved,plant,wh,cutoff,doc,operator,allow_
         rr,pp=target[k],current[k]
         identities={resolved.get((r['base'],r['anio']),('',''))[0] for r in rr}
         identities|={txt(p.get('lote_pr')) or (f'{lot_parts(p["lote"])[0]}-{k[0]}' if lot_parts(p['lote'])[0] else '') for p in pp}
-        if len(identities-{''})>1: raise ValueError(f'Lote {k[0]} {k[2]}: identidades PR incompatibles. Ajuste manual requerido.')
+        if external_lot(k[0]):
+            explicit={lot_parts(i)[0] for i in identities if i and lot_parts(i)[0]}
+            if len(explicit)>1 or any(i and lot_parts(i)[1]!=k[0] for i in identities):
+                raise ValueError(f'Lote {k[0]} {k[2]}: identidades incompatibles. Ajuste manual requerido.')
+        elif len(identities-{''})>1: raise ValueError(f'Lote {k[0]} {k[2]}: identidades PR incompatibles. Ajuste manual requerido.')
         delta=sum(r['cantidad'] for r in rr)-sum(p['saldo'] for p in pp)
         if delta>0:
             r=rr[0]; pr,farm=resolved.get((r['base'],r['anio']),('',''))
@@ -3282,71 +3354,96 @@ def show_stock_import(data,scope):
             allrows,declared,issues=read_stock_excel(upload.getvalue())
     except Exception as e: friendly_error(e,reading=True); return
     if issues:
-        st.error('El archivo necesita correcciones. No se guardó ningún dato.')
-        with st.expander('Ver problemas detectados',expanded=True):
+        st.caption(f'Se reconocieron {len(allrows)} filas válidas. Hay {len(issues)} incidencias por revisar.')
+        with st.expander('Ver incidencias del archivo',expanded=False):
             for issue in issues: st.write(issue)
-        return
+    if not allrows:
+        st.info('No se encontraron partidas válidas para actualizar. No se modificará el inventario.'); return
     detected={r['planta'] for r in allrows if r['planta']}
     selected_scope=next(iter(detected)) if scope=='REG' and len(detected)==1 and all(r['planta'] for r in allrows) else scope
     plant,wh=operation_scope(data,selected_scope,'stock5')
     st.caption(f'Planta de destino: {PLANTAS[plant]}')
-    index=quality_widget('stock5')
     rows=[r for r in allrows if r['planta'] in ('',plant)]
-    if not rows: st.error('El archivo no contiene stock de la planta seleccionada.'); return
-    if any(not r['planta'] for r in rows): st.warning('Hay filas sin planta identificable; confirma que pertenecen al almacén seleccionado.')
+    if not rows: st.info('El archivo no contiene stock de la planta seleccionada.'); return
+    unidentified=any(not r['planta'] for r in rows)
+    if unidentified: st.caption('Hay filas sin planta identificable; revisa que pertenezcan al almacén seleccionado.')
+    index=quality_widget('stock5',quiet=True) if any(not external_lot(r['lote']) for r in rows) else {}
+    # Reutilizar identidad del historial si es inequívoca; nunca asignar año por fecha de postura.
+    index=dict(index)
+    for r in rows:
+        if not external_lot(r['lote']) and not index.get(r['base']):
+            opts=receipt_reference_options(data,{},r['base'])
+            if opts: index[r['base']]=opts
     resolved=choose_quality(rows,index,'stock5_q')
     last=max(parse_date(r['llegada']) for r in rows)
-    cutoff=st.date_input('Fecha efectiva del corte',value=min(declared or last,now().date()),max_value=now().date(),format='DD/MM/YYYY',key=context_key('stock5_cut',hashlib.sha256(upload.getvalue()).hexdigest(),plant))
+    digest=hashlib.sha256(upload.getvalue()).hexdigest()
+    cutoff=st.date_input('Fecha efectiva del corte',value=min(declared or last,now().date()),max_value=now().date(),format='DD/MM/YYYY',key=context_key('stock5_cut',digest,plant))
     excluded=[r for r in rows if parse_date(r['llegada'])>cutoff]
     eligible=[r for r in rows if parse_date(r['llegada'])<=cutoff]
-    a,b,c=st.columns(3); a.metric('HI en Excel',fmt(sum(r['cantidad'] for r in rows))); b.metric('HI al corte',fmt(sum(r['cantidad'] for r in eligible))); c.metric('Llegadas posteriores',fmt(sum(r['cantidad'] for r in excluded)))
-    if excluded: st.warning(f'{fmt(sum(r["cantidad"] for r in excluded))} HI tienen llegada posterior al corte y quedarán fuera. Última llegada: {last:%d/%m/%Y}. Cambia el corte solo si corresponde al inventario físico.')
-    context=(plant,wh,cutoff,hashlib.sha256(upload.getvalue()).hexdigest(),tuple(sorted(resolved.items())))
-    preview=[{'Fila':r['fila'],'Lote':r['lote'],'Lote PR':resolved[(r['base'],r['anio'])][0],'Granja':resolved[(r['base'],r['anio'])][1] or 'Sin resolver','Postura':r['postura'],'Llegada':r['llegada'],'HI':r['cantidad'],'Incluido':parse_date(r['llegada'])<=cutoff} for r in rows]
-    workflow_step('02','Validar','Verifica cantidades, fecha de corte y lotes.')
-    practice_hint('Revisa los HI incluidos y la fecha efectiva. La vista previa aún no modifica el saldo de práctica.')
+    target_total=sum(r['cantidad'] for r in eligible)
+    history=any(p['planta']==plant and p['almacen']==wh for p in data['partidas'])
+    compare=stock_compare(data,rows,plant,wh,cutoff) if history else []
+    current_total=sum(r['Stock sistema'] for r in compare)
+    a,b,c=st.columns(3)
+    a.metric('Stock al corte actual',fmt(current_total))
+    b.metric('Stock según Excel',fmt(target_total))
+    c.metric('Variación neta',f'{target_total-current_total:+,}')
+    if excluded: st.caption(f'{fmt(sum(r["cantidad"] for r in excluded))} HI con llegada posterior al corte; revisa la fecha efectiva (última llegada: {last:%d/%m/%Y}).')
+    if any(external_lot(r['lote']) for r in eligible):
+        st.caption(f'San Fernando · {fmt(sum(r["cantidad"] for r in eligible if external_lot(r["lote"])))} HI identificados automáticamente.')
+    preview=[{'Fila':r['fila'],'Lote':r['lote'],'Lote PR':resolved[(r['base'],r['anio'])][0],'Granja':resolved[(r['base'],r['anio'])][1] or 'Sin identificar','Postura':r['postura'],'Llegada':r['llegada'],'HI':r['cantidad'],'Incluido':parse_date(r['llegada'])<=cutoff} for r in rows]
+    workflow_step('02','Validar','Revisa el inventario que quedará al corte.')
+    practice_hint('La vista previa no modifica el saldo de práctica.')
     frame([{k:r[k] for k in ('Lote','Granja','Postura','Llegada','HI','Incluido')} for r in preview],320)
-    with st.expander('Detalle de validación y exportación'):
+    differences=[r for r in compare if r['Diferencia']]
+    if history:
+        additions=sum(max(0,r['Diferencia']) for r in compare)
+        reductions=sum(max(0,-r['Diferencia']) for r in compare)
+        absent=[r for r in compare if r['Stock Excel']==0 and r['Stock sistema']>0]
+        st.caption(f'Ajustes: +{fmt(additions)} HI · −{fmt(reductions)} HI · {len(absent)} combinaciones lote/postura quedan sin saldo.')
+    with st.expander('Ver detalle de validación y diferencias'):
         frame(preview,260)
         csv_download('Descargar detalle validado',preview,'stock_validado.csv')
-    if any(p['planta']==plant and p['almacen']==wh for p in data['partidas']):
-        st.subheader('Comparación con el kardex')
-        st.caption('La comparación es por lote/sublote y postura; suma todas las clases. No altera saldos. Si los lotes PR de distinto año coinciden, revisar detalle antes de ajustar.')
-        compare=stock_compare(data,rows,plant,wh,cutoff)
-        differences=[r for r in compare if r['Diferencia']]
-        if differences: frame(differences,300)
-        else: st.success('El Excel coincide con el kardex al corte. No se requiere ningún ajuste.')
-        with st.expander('Ver comparación completa'):
+        if history:
             frame(compare,300); csv_download('Descargar diferencias',compare,'conciliacion_stock.csv')
-        st.info('El almacén ya tiene historial. Las diferencias no se suman automáticamente ni se consideran cargas o recepciones reales.')
-        if any(r['Diferencia'] for r in compare):
-            with st.expander('Aplicar diferencias como ajustes documentados (opcional)'):
-                st.warning('Usa solo una foto física completa, después de registrar las operaciones reales del día. Los faltantes se ajustan por orden de llegada; el Excel no identifica la partida exacta.')
-                doc=st.text_input('Acta / documento único de conciliación',key='stock5_adj_doc')
-                operator=st.text_input('Responsable',value=st.session_state.get('operador',''),key='stock5_adj_resp')
-                allow=st.checkbox('Autorizo provisionalmente ajustes positivos sin granja resuelta',key=confirm_key('stock5_adj_allow',context,compare))
-                sure=st.checkbox('Confirmo inventario físico completo del almacén al cierre, todos los HI son OK, no faltan líneas y autorizo ajustar diferencias sin crear cargas ficticias.',key=confirm_key('stock5_adj_ok',context,compare,doc,operator,allow))
-                if st.button('Aplicar diferencias al kardex',type='primary',disabled=not sure or not doc.strip() or not operator.strip(),key='stock5_adj_go'):
-                    try:
-                        fresh=read_fresh()
-                        if stock_compare(fresh,rows,plant,wh,cutoff)!=compare: raise ValueError('El stock cambió; revisa nuevamente las diferencias.')
-                        groups=reconciliation_groups(fresh,rows,resolved,plant,wh,cutoff,doc,operator,allow)
-                        if groups['movimientos']: batch_write(groups); result('Stock conciliado. Los ajustes están en el kardex.', ('Consultar','Stock HI'))
-                        else: st.info('No hay diferencias para registrar.')
-                    except Exception as e: friendly_error(e)
+    # Una fila real omitida puede representar stock que NO debe darse de baja.
+    if issues:
+        st.info('Vista previa de filas válidas. Para sustituir el stock completo, corrige las incidencias del archivo; no se aplicarán bajas a partir de un corte incompleto.')
         return
+    if history and any((parse_date(m['fecha_movimiento']) or date.max)>cutoff for m in data['movimientos'] if m['planta']==plant and m['almacen']==wh):
+        st.info('Hay movimientos posteriores a este corte. Puedes consultar la comparación, pero no reemplazar el saldo histórico. Utiliza el inventario físico más reciente.'); return
+    if history and not differences:
+        st.success('El inventario ya coincide con este corte. No hay cambios que guardar.'); return
+    if unidentified and detected:
+        st.info('No es posible asignar con seguridad las filas sin planta dentro de este archivo. Revisa la identificación de planta antes de actualizar.'); return
+    if history and excluded:
+        st.info('Para actualizar el stock completo, elige un corte que incluya todas las llegadas del Excel.'); return
     import_steps60(steps,3)
-    workflow_step('03','Confirmar','Guarda el saldo físico solo después de revisar el corte.')
-    practice_hint('Marca la confirmación y pulsa Registrar apertura de stock. En este recorrido el botón guarda únicamente en memoria.')
-    doc=upload.name
+    workflow_step('03','Confirmar','Actualiza el saldo físico sin eliminar el historial del kardex.' if history else 'Registra el saldo físico inicial.')
     operator=operation_operator('stock5_resp_'+plant)
-    missing=sum(1 for r in eligible if not resolved[(r['base'],r['anio'])][1])
-    allow=st.checkbox(f'Acepto provisionalmente {missing} filas sin granja identificada',key=confirm_key('stock5_missing',context)) if missing else False
-    sure=st.checkbox('Confirmo que es el saldo físico al cierre indicado, sin duplicar movimientos y que todos los HI incluidos son clase OK (el Excel no informa clase).',key=confirm_key('stock5_ok',context,doc,operator,allow))
-    if st.button('Registrar apertura de stock',type='primary',disabled=not sure or bool(missing and not allow) or not doc.strip() or not operator.strip() or not any(r['cantidad']>0 for r in eligible),key='stock5_save',use_container_width=True):
+    doc=f'{upload.name} · {digest[:12]}' if history else upload.name
+    signature=stock_snapshot_signature(data,plant,wh)
+    context=(plant,wh,cutoff,digest,tuple(sorted(resolved.items())),signature)
+    missing=sum(1 for r in eligible if r['cantidad']>0 and not resolved[(r['base'],r['anio'])][1])
+    if missing: st.caption(f'{missing} filas sin granja identificada se guardarán como pendientes de completar; no se asignarán datos ficticios.')
+    if history:
+        st.caption('Los lotes ausentes quedan con saldo cero al corte. Se conservan sus recepciones, cargas y movimientos anteriores. No se crearán cargas ficticias.')
+    elif excluded: st.caption('La apertura incluye solo las partidas con llegada hasta la fecha elegida.')
+    if history:
+        practice_hint('Confirma el inventario completo y pulsa Actualizar stock HI.')
+    else:
+        practice_hint('Marca la confirmación y pulsa Registrar apertura de stock. El modo práctica guarda únicamente en memoria.')
+    sure=st.checkbox('Confirmo que el Excel representa el inventario físico completo de este almacén al corte indicado y corresponde a HI clase OK.',key=confirm_key('stock5_ok',context,operator))
+    if st.button('Actualizar stock HI' if history else 'Registrar apertura de stock',type='primary',disabled=not sure or not txt(operator) or target_total<=0,key='stock5_save',use_container_width=True):
         try:
-            fresh=read_fresh(); groups=opening_stock(fresh,rows,resolved,plant,wh,cutoff,doc,operator,allow)
-            batch_write(groups); result(f'Stock registrado: {fmt(sum(p["cantidad_inicial"] for p in groups["partidas"]))} HI. Puedes consultar el inventario o importar la programación.', ('Consultar','Stock HI'))
+            # Construir desde una lectura fresca y comprobar de nuevo dentro del bloqueo de escritura.
+            fresh=read_fresh(); check_stock_snapshot(fresh,plant,wh,signature)
+            if history:
+                groups=reconciliation_groups(fresh,rows,resolved,plant,wh,cutoff,doc,operator,True)
+            else:
+                groups=opening_stock(fresh,rows,resolved,plant,wh,cutoff,doc,operator,True)
+            batch_write(groups,precondition=lambda current: check_stock_snapshot(current,plant,wh,signature))
+            result(f'Stock {"actualizado" if history else "registrado"}: {fmt(target_total)} HI al {cutoff:%d/%m/%Y}. Historial conservado.', ('Consultar','Stock HI'))
         except Exception as e: friendly_error(e)
 
 
@@ -3373,6 +3470,9 @@ def plan_matches(p,plan,include_sublots=False):
         y,b,_=lot_parts(p['lote']); ppr=f'{y}-{b}' if y else ''
     if not planpr:
         y,b,_=lot_parts(plan['lote']); planpr=f'{y}-{b}' if y else ''
+    if external_lot(p['lote']):
+        py,_,_=lot_parts(ppr or p['lote']); qy,_,_=lot_parts(planpr or plan['lote'])
+        return not (py and qy and py!=qy)
     return not planpr or ppr==planpr
 
 
