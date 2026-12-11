@@ -5,7 +5,8 @@ No utiliza SQL. No sobrescribe hojas antiguas: crea cuatro hojas IT5_*.
 
 Integridad: movimientos inmutables, saldo derivado del kardex, escritura multihoja
 mediante Google Sheets spreadsheets.batchUpdate (appendCells), IDs idempotentes.
-Rev. 36 Excellence | Seguridad y rendimiento. Barrera QA y diario IT5_Registro conservados.
+Rev. 37 Excellence | Candidato de cierre. Autopruebas y recuperación manual de borradores.
+Barrera QA y diario IT5_Registro conservados; aceptación real pendiente.
 No equivale a una BD transaccional: requiere que todos los escritores usen esta revisión.
 La concurrencia de la API y la recuperación deben probarse en una copia de producción.
 """
@@ -3167,6 +3168,91 @@ def unified_commit(data,lines,plant,wh,actual,mid,plan_day,doc,operator,obs):
     plan26_open_machines(plant,plan_day)
     result(f'Carga registrada: {fmt(sum(number(r["cantidad"]) for r in moves))} HI · {mid}. Stock actualizado; incubadora ocupada.',None,(plant,actual.isoformat()))
 
+# Rev. 37: respaldo explícito de una carga en preparación, no una operación de inventario.
+# No se persiste en el servidor ni se confunde con la recuperación del diario QA.
+DRAFT37_SCHEMA = 'incubatrack-carga-v1'
+DRAFT37_MAX_BYTES = 128 * 1024
+
+
+def draft37_context(plant, wh, actual, mid, plan_day, doc, owner, practice):
+    return dict(plant=plant, warehouse=wh, machine=mid, day=actual.isoformat(),
+                plan=plan_day or '', document=txt(doc), owner=owner, practice=bool(practice))
+
+
+def draft37_encode(context, draft):
+    if not context['document'] or not context['owner']:
+        raise ValueError('Completa la orden y el responsable antes de respaldar la carga.')
+    rows=[{'id':rid,'hi':qty} for rid,qty in draft.items() if type(qty) is int and qty>0]
+    if not rows: raise ValueError('No hay cantidades para respaldar.')
+    blob=json.dumps(dict(schema=DRAFT37_SCHEMA, context=context, lines=rows),ensure_ascii=False).encode('utf-8')
+    if len(blob)>DRAFT37_MAX_BYTES: raise ValueError('El borrador supera el tamaño permitido.')
+    return blob
+
+
+def draft37_restore(blob, context, data, actual):
+    # Archivo no confiable: solo números e identificadores, sin ejecutar nada.
+    if not isinstance(blob,bytes) or not 0<len(blob)<=DRAFT37_MAX_BYTES:
+        raise ValueError('El archivo de borrador no tiene un tamaño válido.')
+    try: obj=json.loads(blob)
+    except (ValueError,UnicodeError,RecursionError) as exc:
+        raise ValueError('No se reconoce el archivo de borrador.') from exc
+    if not isinstance(obj,dict) or obj.get('schema')!=DRAFT37_SCHEMA or obj.get('context')!=context:
+        raise ValueError('El borrador no coincide con esta máquina, almacén, fecha, jornada, orden, responsable o ambiente de trabajo.')
+    rows=obj.get('lines')
+    if not isinstance(rows,list) or not 0<len(rows)<=500:
+        raise ValueError('El borrador no contiene partidas válidas.')
+    draft={}
+    for r in rows:
+        if not isinstance(r,dict): raise ValueError('Partida inválida en el borrador.')
+        rid,qty=r.get('id'),r.get('hi')
+        if not isinstance(rid,str) or not 0<len(rid)<=200 or rid in draft or type(qty) is not int or not 0<qty<=10000000:
+            raise ValueError('El borrador contiene partidas repetidas o cantidades inválidas.')
+        draft[rid]=qty
+    plant,wh,mid,plan_day=(context[k] for k in ('plant','warehouse','machine','plan'))
+    lookup={r['id_partida']:r for r in unified_options(data,plant,wh,actual,mid,plan_day or None)}
+    lines=[dict(id_partida=rid,cantidad=qty,disponible=number(lookup.get(rid,{}).get('saldo'))) for rid,qty in draft.items()]
+    unified_moves(data,lines,plant,wh,actual,mid,plan_day or None,context['document'],context['owner'])
+    return draft
+
+
+def show_draft37(data, plant, wh, actual, mid, plan_day, doc):
+    user=None if practice_active() else auth36_user()
+    owner=auth36_label(user) if user else txt(st.session_state.get('operador'))
+    context=draft37_context(plant,wh,actual,mid,plan_day,doc,owner,practice_active())
+    ctx=unified_context(plant,wh,actual,mid,plan_day)
+    draft=loading_draft(ctx)
+    with st.expander('Respaldo y recuperación de esta carga (opcional)'):
+        st.caption('Descarga la selección antes de cerrar el navegador. Para recuperarla, elige la misma máquina, fecha, jornada, almacén y orden. No guarda ni reserva huevos.')
+        if not context['document'] or not owner:
+            st.caption('Completa la orden y el responsable en el contexto de trabajo.'); return
+        if any(q>0 for q in draft.values()):
+            try:
+                blob=draft37_encode(context,draft)
+                st.download_button('Guardar borrador de carga',blob,file_name=f'incubatrack_borrador_{actual:%Y%m%d}.json',mime='application/json',key=context_key('draft37_download',ctx),use_container_width=True)
+            except ValueError as exc: st.warning(str(exc))
+            st.caption('Para recuperar otro borrador, vacía primero la selección actual.')
+            return
+        upload=st.file_uploader('Recuperar borrador JSON',type=['json'],key=context_key('draft37_upload',ctx))
+        if upload is not None and st.button('Validar y recuperar selección',key=context_key('draft37_restore',ctx),use_container_width=True):
+            try:
+                if not auth36_allowed('administrador','incubacion'): raise ValueError('Tu perfil no puede registrar cargas.')
+                fresh=read_fresh()
+                recovered=draft37_restore(upload.getvalue(),context,fresh,actual)
+                draft.clear(); draft.update(recovered)
+                # Sin restaurar autorizaciones anteriores ni valores de widgets obsoletos.
+                cap=machine_capacity(fresh,plant,mid)
+                lookup={r['id_partida']:r for r in unified_options(fresh,plant,wh,actual,mid,plan_day)}
+                for rid,qty in recovered.items():
+                    upper=max(qty,loading_limit(draft,rid,number(lookup[rid]['saldo']),cap))
+                    st.session_state.pop(context_key('loading_qty30',ctx,rid,upper),None)
+                st.session_state[context_key('one_review_mode',ctx)]=True
+                nonce=context_key('draft37_approval',ctx)
+                st.session_state[nonce]=st.session_state.get(nonce,0)+1
+                st.session_state['notice']='Borrador recuperado y revalidado. Revisa antes de confirmar; no se registraron movimientos.'
+                st.rerun()
+            except Exception as exc: friendly_error(exc,reading=True)
+
+
 def show_loads(data, scope):
     if not auth36_allowed('administrador','incubacion'):
         st.info('Tu perfil permite consultar cargas, pero no registrar su ejecución.'); return
@@ -3232,6 +3318,7 @@ def show_loads(data, scope):
         st.markdown(f'<div class="oi-load-context"><div><small>PROGRAMACIÓN VINCULADA</small><b>{html.escape(display_date_short(plan_day))}</b></div><div><small>Pendiente de jornada</small><b>{fmt(remaining)} HI</b></div><div><small>Capacidad de máquina</small><b>{fmt(capacity)+" HI" if capacity else "Por configurar"}</b></div></div>',unsafe_allow_html=True)
     elif days:
         st.caption('Si la carga corresponde a Planeamiento, selecciona su jornada antes de confirmar.')
+    show_draft37(data,plant,wh,fecha,mid,plan_day,doc)
     st.caption('Elige los huevos y revisa la carga antes de confirmar.')
     lines = manual_load_lines(data, plant, wh, fecha, mid,plan_day)
     if mobile_device() and not st.session_state.get(context_key('one_review_mode',unified_context(plant,wh,fecha,mid,plan_day))): return
@@ -3251,7 +3338,7 @@ def show_loads(data, scope):
     confirm_text='Confirmo la incubadora, la orden y las cantidades realmente cargadas'
     if plan_day and plan_day!=fecha.isoformat() and any(r['id_partida'].startswith('PLAN:') for r in lines):
         confirm_text=f'Confirmo que la carga programada para el {display_date_short(plan_day)} se realizó físicamente el {display_date_short(fecha)}, en la máquina y cantidades indicadas.'
-    confirm=st.checkbox(confirm_text,key=confirm_key('load_ok',plant,wh,mid,fecha,plan_day,doc,operator,lines),disabled=not ready)
+    confirm=st.checkbox(confirm_text,key=confirm_key('load_ok',plant,wh,mid,fecha,plan_day,doc,operator,lines,st.session_state.get(context_key('draft37_approval',unified_context(plant,wh,fecha,mid,plan_day)),0)),disabled=not ready)
     if st.button('Confirmar carga de HI',type='primary',key='loading_save',disabled=not ready or not confirm,use_container_width=True):
         try:
             unified_commit(data,lines,plant,wh,fecha,mid,plan_day,doc,operator,notes)
@@ -3708,6 +3795,11 @@ def show_audit(data,scope):
                     csv_download('Exportar datos pendientes (CSV)',missing,'incubatrack_calidad_pendiente.csv')
                 else: st.caption('Todos los campos evaluados están completos.')
             else: st.caption('Sin stock positivo para evaluar.')
+        transit=[r for r in current if re.search(r'\bTRANSITO\b',norm(r.get('observacion')))]
+        if transit:
+            with st.expander(f'Observación TRANSITO · {fmt(sum(r["saldo"] for r in transit))} HI por revisar'):
+                st.caption('La observación no excluye automáticamente estas partidas del saldo. Confirma su significado operativo y la recepción física antes de cambiar la regla.')
+                frame([{'Planta':PLANTAS.get(r['planta'],r['planta']),'Lote':r['lote'],'Postura':display_date_short(r['fecha_postura']),'Saldo HI':r['saldo'],'Observación':r.get('observacion','')} for r in transit],min(300,80+35*len(transit)))
         if auth36_allowed('administrador'): show_age_completion(data,current,scope)
         issues = operational_audit35(data,scope)
         critical=sum(r['Severidad']=='CRÍTICA' for r in issues)
@@ -4690,7 +4782,7 @@ def show_planning(data,scope,mode=None):
         if not auth36_allowed('administrador','planeamiento'):
             show_plan_followup26(data,scope); return
         steps=st.empty(); import_steps60(steps,1)
-        file_intro60('Programación de carga','Excel de Planeamiento · hoja TD · XLSX o XLSM · Rev. 36')
+        file_intro60('Programación de carga','Excel de Planeamiento · hoja TD · XLSX o XLSM · Rev. 37')
         upload=st.file_uploader('PROGRAMACIÓN CARGA H.I. · hoja TD',type=['xlsx','xlsm'],key='plan24_file_'+str(st.session_state.get('confirm_epoch',0)))
         upload = practice_upload(upload, 'plan')
         if not upload:
@@ -6456,6 +6548,55 @@ def excellence_self_test():
         require(len(rows)==2 and rows[0]['physical']==1 and rows[1]['gap']==1 and unknown==0)
         require(sum(r['short'] for r in rows)==2*PUC_CAPACITY)
     check('Capacidad consecutiva sin reutilizar máquina ni inventar stock',horizon)
+    def rejected(fn):
+        try: fn()
+        except ValueError: return
+        raise AssertionError('Una operación inválida fue aceptada')
+    def fixture():
+        test=practice_blank()
+        p=fields('partidas',dict(id_partida='QA-37-PART',planta='PUC',almacen='ALM-PUC',lote='237',granja='Granja DEMO',tipo_hi='OK',fecha_postura=(day-timedelta(days=3)).isoformat(),fecha_ingreso=day.isoformat(),cantidad_inicial=100000,edad_repro=35,documento='QA-37-REC',responsable='QA',origen='EXTERNO'))
+        test['partidas'].append(p)
+        test['movimientos'].append(make_mov('QA-37-REC',p,'INGRESO',100000,day,'QA-37-REC','QA',mid='QA-37-IN'))
+        return test,p
+    def load_and_release():
+        test,p=fixture(); rid=p['id_partida']
+        lines=[dict(id_partida=rid,cantidad=PUC_CAPACITY,disponible=100000)]
+        moves=unified_moves(test,lines,'PUC','ALM-PUC',day,mid,None,'QA-37-CARGA','QA')
+        rejected(lambda:unified_moves(test,[{**lines[0],'cantidad':PUC_CAPACITY+1}],'PUC','ALM-PUC',day,mid,None,'QA-37-CARGA','QA'))
+        payload=add_machine_events(test,{'movimientos':moves})
+        for k,rs in payload.items(): test[k].extend(rs)
+        require(sum(r['saldo'] for r in inventory(test,day))==100000-PUC_CAPACITY)
+        require(machine_states(test)[mid]['status']=='Ocupada')
+        rejected(lambda:unified_moves(test,lines,'PUC','ALM-PUC',day,mid,None,'QA-37-REPETIDA','QA'))
+        state=machine_states(test)[mid]; row=machine_event_row('PUC',mid,'LIBERACION',day,'QA',expected=state['cycle'])
+        smart_validate_write(test,{'parametros':[row]}); test['parametros'].append(row)
+        require(machine_states(test)[mid]['status']=='Disponible' and sum(r['saldo'] for r in inventory(test,day))==100000-PUC_CAPACITY)
+        rejected(lambda:smart_validate_write(test,{'movimientos':moves}))
+    check('Carga al límite, descuento, duplicidad y liberación',load_and_release)
+    def coverage():
+        test,p=fixture()
+        for i in range(3):
+            test['planes'].append(fields('planes',dict(id_plan=f'QA-37-PLAN-{i}',version='1',planta='PUC',fecha_carga=(day+timedelta(days=i)).isoformat(),lote='237',fecha_postura=p['fecha_postura'],cantidad=40000)))
+        rows=coverage_by_journey(test,'PUC')
+        require([r['covered'] for r in rows]==[40000,40000,20000] and sum(r['short'] for r in rows)==20000)
+    check('Cobertura consecutiva sin doble consumo',coverage)
+    def restore():
+        test,p=fixture(); context=draft37_context('PUC','ALM-PUC',day,mid,None,'QA-37-DRAFT','QA',True)
+        selection={p['id_partida']:10000}; blob=draft37_encode(context,selection)
+        before=json.dumps(test,sort_keys=True)
+        require(draft37_restore(blob,context,test,day)==selection and json.dumps(test,sort_keys=True)==before)
+        rejected(lambda:draft37_restore(blob,{**context,'practice':False},test,day))
+        rejected(lambda:draft37_restore(blob,{**context,'machine':'PUC-INC-02'},test,day))
+        rejected(lambda:draft37_restore(draft37_encode(context,{p['id_partida']:84481}),context,test,day))
+        rejected(lambda:draft37_restore(b'{',context,test,day))
+        test['movimientos'].append(make_mov('QA-37-BAJA',p,'BAJA',95000,day,'QA-37-BAJA','QA'))
+        rejected(lambda:draft37_restore(blob,context,test,day))
+    check('Recuperar borrador sin escrituras, con controles de contexto y saldo',restore)
+    def journal():
+        test=practice_blank(); j=qa_new_journal({})
+        test['parametros'].append(qa_row(j,'OPEN')); require(qa_pending(test)['ref']==j['ref'])
+        test['parametros'].append(qa_row(j,'COMMIT')); require(qa_pending(test) is None and qa_state(test,j['ref'])=='COMMIT')
+    check('Diario persistente: apertura y cierre',journal)
     return checks
 
 
@@ -6494,9 +6635,16 @@ def live_guide(data):
         elif i>=4:
             st.button("Marcar como revisado",key="guide_review",on_click=guide_review,args=(i,),use_container_width=True)
         with st.expander('Autoprueba de controles Excellence'):
+            st.caption('Rev. 37 · Pruebas de lógica con datos ficticios. No certifican Google Sheets, concurrencia distribuida ni la interfaz móvil.')
             if st.button('Ejecutar pruebas aisladas',key='oi_selftest'):
-                for label,ok,detail in excellence_self_test():
+                st.session_state['qa37_results']=excellence_self_test()
+            checks=st.session_state.get('qa37_results',[])
+            if checks:
+                passed=sum(ok for _,ok,_ in checks)
+                st.progress(passed/len(checks),text=f'{passed} de {len(checks)} controles superados')
+                for label,ok,detail in checks:
                     (st.success if ok else st.error)(label+('' if ok else ': '+detail))
+            st.caption('Aceptación real pendiente: escritorio y móvil, dos sesiones simultáneas en una copia de Sheets, reinicio durante guardado, usuarios y permisos configurados.')
         if i>=3 and (not data["partidas"] or not data["planes"]):
             st.button("Preparar datos de ejemplo",key="guide_prepare",on_click=practice_prepare,use_container_width=True)
         if not guide_on_target(page,sub):
